@@ -414,6 +414,7 @@ export default function App() {
       cost: report.totals.cost,
       tokens: totalTokens,
       calls: report.totals.calls,
+      turns: report.totals.turns || 0,
     }
   }, [report, totalTokens])
 
@@ -423,6 +424,7 @@ export default function App() {
       cost: session.totals.cost,
       tokens: session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output,
       calls: session.totals.calls,
+      turns: session.totals.turns || 0,
       context: session.context?.currentTokens || 0,
     }
   }, [session])
@@ -596,11 +598,13 @@ export default function App() {
               <div className="kpi-sub">Cache hit {cacheHitPct}%</div>
             </div>
             <div className="card">
-              <div className="kpi-label">Model Calls</div>
+              <div className="kpi-label">Calls / Turns</div>
               <div className="kpi-value-row">
-                <div className="kpi-value">{report.totals.calls}</div>
-                {globalDeltas.calls && (
-                  <span key={`gn-${globalDeltas.calls.seq}`} className="delta-pop">+{globalDeltas.calls.value}</span>
+                <div className="kpi-value">{report.totals.calls} / {report.totals.turns ?? 0}</div>
+                {(globalDeltas.calls || globalDeltas.turns) && (
+                  <span key={`gn-${globalDeltas.calls?.seq || 0}-${globalDeltas.turns?.seq || 0}`} className="delta-pop">
+                    +{globalDeltas.calls?.value || 0}{globalDeltas.turns ? ` / +${globalDeltas.turns.value}` : ''}
+                  </span>
                 )}
               </div>
               <div className="kpi-sub">{report.scanned.cached}/{report.scanned.total} cached logs</div>
@@ -714,11 +718,13 @@ export default function App() {
                   </div>
                 </div>
                 <div className="card">
-                  <div className="kpi-label">Calls</div>
+                  <div className="kpi-label">Calls / Turns</div>
                   <div className="kpi-value-row">
-                    <div className="kpi-value">{session.totals.calls}</div>
-                    {sessionDeltas.calls && (
-                      <span key={`sn-${sessionDeltas.calls.seq}`} className="delta-pop">+{sessionDeltas.calls.value}</span>
+                    <div className="kpi-value">{session.totals.calls} / {session.totals.turns ?? 0}</div>
+                    {(sessionDeltas.calls || sessionDeltas.turns) && (
+                      <span key={`sn-${sessionDeltas.calls?.seq || 0}-${sessionDeltas.turns?.seq || 0}`} className="delta-pop">
+                        +{sessionDeltas.calls?.value || 0}{sessionDeltas.turns ? ` / +${sessionDeltas.turns.value}` : ''}
+                      </span>
                     )}
                   </div>
                   <div className="kpi-sub">{session.totals.unpricedCalls} unpriced</div>

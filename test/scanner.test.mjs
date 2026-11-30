@@ -84,6 +84,7 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     const logDir = join(agyHome, 'brain', 'conv-1', '.system_generated', 'logs')
     await mkdir(logDir, { recursive: true })
     await writeFile(join(logDir, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hi' }),
       JSON.stringify({
         step_index: 1,
         model: 'gemini-4-hydrogen-medium',
@@ -130,6 +131,8 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
 
     const session = await store.getConversationCost('conv-1')
     assert.equal(session.found, true)
+    assert.equal(session.totals.calls, 1)
+    assert.equal(session.totals.turns, 1)
     assert.equal(session.seriesMode, 'hourly')
     assert.equal(session.series.length, 24)
     assert.ok(session.series.some(b => b.cost > 0 && b.inputTokens > 0))
