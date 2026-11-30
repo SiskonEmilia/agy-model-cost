@@ -327,24 +327,46 @@ export default function App() {
 
       {accountUsage?.available && (
         <div className="account-bar">
-          <div className="account-tier">
-            <span className="badge badge-ok">{accountUsage.tierName || 'Account'}</span>
-            {accountUsage.promptCredits !== null && (
-              <span className="subtitle">Credits: {accountUsage.promptCredits}</span>
-            )}
+          <div className="account-header">
+            <div className="account-tier">
+              <span className="badge badge-ok">{accountUsage.tierName || 'Account'}</span>
+              {accountUsage.promptCredits !== null && (
+                <span className="subtitle">Prompt Credits: {accountUsage.promptCredits}</span>
+              )}
+              {accountUsage.flowCredits !== null && (
+                <span className="subtitle">· Flow Credits: {accountUsage.flowCredits}</span>
+              )}
+            </div>
+            <span className="subtitle">Active quota window</span>
           </div>
-          <div className="account-pools">
-            {accountUsage.pools.map((pool) => (
-              <div key={pool.name} className="pool-chip">
-                <span className="pool-name">{pool.name}</span>
-                <span className="pool-pct" style={{ color: pool.remainingPct <= 20 ? '#dc2626' : pool.remainingPct <= 50 ? '#ca8a04' : '#16a34a' }}>
-                  {pool.remainingPct}% left
-                </span>
-                {pool.resetTime && (
-                  <span className="subtitle">· {fmtResetIn(pool.resetTime)}</span>
-                )}
-              </div>
-            ))}
+          <div className="account-pools-grid">
+            {accountUsage.pools.map((pool) => {
+              const barColor = pool.remainingPct <= 20 ? '#dc2626' : pool.remainingPct <= 50 ? '#eab308' : '#22c55e'
+              return (
+                <div key={pool.name} className="pool-card">
+                  <div className="pool-top">
+                    <span className="pool-name">{pool.name}</span>
+                    <span className="pool-pct" style={{ color: barColor }}>
+                      {pool.remainingPct}% left
+                    </span>
+                  </div>
+                  <div className="pool-track">
+                    <div
+                      className="pool-fill"
+                      style={{
+                        width: `${Math.max(2, Math.min(100, pool.remainingPct))}%`,
+                        background: barColor,
+                      }}
+                    />
+                  </div>
+                  {pool.resetTime && (
+                    <div className="subtitle" style={{ marginTop: 4 }}>
+                      {fmtResetIn(pool.resetTime)}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         </div>
       )}
