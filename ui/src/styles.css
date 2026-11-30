@@ -180,6 +180,45 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.kpi-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.kpi-value-row .kpi-value {
+  margin-top: 0;
+}
+
+.delta-pop {
+  font-size: 12px;
+  font-weight: 600;
+  color: #22c55e;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  animation: deltaFloat 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes deltaFloat {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.92);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
 .kpi-sub {
   font-size: 11px;
   color: var(--color-text-secondary, #71717a);

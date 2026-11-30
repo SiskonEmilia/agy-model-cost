@@ -46,6 +46,73 @@ function fmtResetIn(isoTime) {
   return `Resets in ${mins}m`
 }
 
+/**
+ * Track incremental positive deltas for a scoped metric object, accumulating
+ * consecutive updates while an existing badge is still animating.
+ */
+function useMetricDeltas(scopeKey, metrics) {
+  const prevRef = useRef({ scopeKey: null, metrics: null })
+  const timersRef = useRef(new Map())
+  const [deltas, setDeltas] = useState({})
+
+  useEffect(() => {
+    const timers = timersRef.current
+    return () => {
+      for (const t of timers.values()) clearTimeout(t)
+      timers.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!metrics) return
+    if (prevRef.current.scopeKey !== scopeKey || !prevRef.current.metrics) {
+      for (const t of timersRef.current.values()) clearTimeout(t)
+      timersRef.current.clear()
+      prevRef.current = { scopeKey, metrics }
+      setDeltas({})
+      return
+    }
+    const prev = prevRef.current.metrics
+    prevRef.current = { scopeKey, metrics }
+
+    const changedKeys = []
+    for (const key of Object.keys(metrics)) {
+      const diff = (metrics[key] ?? 0) - (prev[key] ?? 0)
+      if (diff > 1e-9) changedKeys.push([key, diff])
+    }
+    if (changedKeys.length === 0) return
+
+    setDeltas((curr) => {
+      const next = { ...curr }
+      for (const [key, diff] of changedKeys) {
+        const existing = next[key]
+        next[key] = {
+          value: (existing?.value || 0) + diff,
+          seq: (existing?.seq || 0) + 1,
+        }
+      }
+      return next
+    })
+
+    for (const [key] of changedKeys) {
+      const oldTimer = timersRef.current.get(key)
+      if (oldTimer) clearTimeout(oldTimer)
+      const timer = setTimeout(() => {
+        timersRef.current.delete(key)
+        setDeltas((curr) => {
+          if (!(key in curr)) return curr
+          const copy = { ...curr }
+          delete copy[key]
+          return copy
+        })
+      }, 1800)
+      timersRef.current.set(key, timer)
+    }
+  }, [scopeKey, metrics])
+
+  return deltas
+}
+
 function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
   const [hoveredBar, setHoveredBar] = useState(null)
 
@@ -341,6 +408,28 @@ export default function App() {
     : 0
   const cacheHitPct = calcCacheHit(report?.totals)
 
+  const globalMetrics = useMemo(() => {
+    if (!report) return null
+    return {
+      cost: report.totals.cost,
+      tokens: totalTokens,
+      calls: report.totals.calls,
+    }
+  }, [report, totalTokens])
+
+  const sessionMetrics = useMemo(() => {
+    if (!session?.found) return null
+    return {
+      cost: session.totals.cost,
+      tokens: session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output,
+      calls: session.totals.calls,
+      context: session.context?.currentTokens || 0,
+    }
+  }, [session])
+
+  const globalDeltas = useMetricDeltas(`global:${range}:${excludedProviders.join(',')}`, globalMetrics)
+  const sessionDeltas = useMetricDeltas(`session:${session?.conversation?.id || ''}`, sessionMetrics)
+
   return (
     <div className="app">
       <header className="header">
@@ -486,19 +575,34 @@ export default function App() {
           <div className="kpi-grid">
             <div className="card">
               <div className="kpi-label">Total Spend</div>
-              <div className="kpi-value">{fmtUsd(report.totals.cost)}</div>
+              <div className="kpi-value-row">
+                <div className="kpi-value">{fmtUsd(report.totals.cost)}</div>
+                {globalDeltas.cost && (
+                  <span key={`gc-${globalDeltas.cost.seq}`} className="delta-pop">+{fmtUsd(globalDeltas.cost.value)}</span>
+                )}
+              </div>
               <div className="kpi-sub">
                 Peak {fmtUsd(report.totals.peakCost)} · Off-Peak {fmtUsd(report.totals.offPeakCost)}
               </div>
             </div>
             <div className="card">
               <div className="kpi-label">Total Tokens</div>
-              <div className="kpi-value">{fmtTok(totalTokens)}</div>
+              <div className="kpi-value-row">
+                <div className="kpi-value">{fmtTok(totalTokens)}</div>
+                {globalDeltas.tokens && (
+                  <span key={`gt-${globalDeltas.tokens.seq}`} className="delta-pop">+{fmtTok(globalDeltas.tokens.value)}</span>
+                )}
+              </div>
               <div className="kpi-sub">Cache hit {cacheHitPct}%</div>
             </div>
             <div className="card">
               <div className="kpi-label">Model Calls</div>
-              <div className="kpi-value">{report.totals.calls}</div>
+              <div className="kpi-value-row">
+                <div className="kpi-value">{report.totals.calls}</div>
+                {globalDeltas.calls && (
+                  <span key={`gn-${globalDeltas.calls.seq}`} className="delta-pop">+{globalDeltas.calls.value}</span>
+                )}
+              </div>
               <div className="kpi-sub">{report.scanned.cached}/{report.scanned.total} cached logs</div>
             </div>
             <div className="card">
@@ -585,15 +689,25 @@ export default function App() {
               <div className="kpi-grid" style={{ marginBottom: 14 }}>
                 <div className="card">
                   <div className="kpi-label">Total (with Subagents)</div>
-                  <div className="kpi-value">{fmtUsd(session.totals.cost)}</div>
+                  <div className="kpi-value-row">
+                    <div className="kpi-value">{fmtUsd(session.totals.cost)}</div>
+                    {sessionDeltas.cost && (
+                      <span key={`sc-${sessionDeltas.cost.seq}`} className="delta-pop">+{fmtUsd(sessionDeltas.cost.value)}</span>
+                    )}
+                  </div>
                   <div className="kpi-sub">
                     Self {fmtUsd(session.self.totals.cost)} · {session.subagents.length} subagents
                   </div>
                 </div>
                 <div className="card">
                   <div className="kpi-label">Total Tokens</div>
-                  <div className="kpi-value">
-                    {fmtTok(session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output)}
+                  <div className="kpi-value-row">
+                    <div className="kpi-value">
+                      {fmtTok(session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output)}
+                    </div>
+                    {sessionDeltas.tokens && (
+                      <span key={`st-${sessionDeltas.tokens.seq}`} className="delta-pop">+{fmtTok(sessionDeltas.tokens.value)}</span>
+                    )}
                   </div>
                   <div className="kpi-sub">
                     Cache hit {calcCacheHit(session.totals)}% · {fmtTok(session.totals.input)} / {fmtTok(session.totals.cacheRead)} / {fmtTok(session.totals.output)}
@@ -601,17 +715,27 @@ export default function App() {
                 </div>
                 <div className="card">
                   <div className="kpi-label">Calls</div>
-                  <div className="kpi-value">{session.totals.calls}</div>
+                  <div className="kpi-value-row">
+                    <div className="kpi-value">{session.totals.calls}</div>
+                    {sessionDeltas.calls && (
+                      <span key={`sn-${sessionDeltas.calls.seq}`} className="delta-pop">+{sessionDeltas.calls.value}</span>
+                    )}
+                  </div>
                   <div className="kpi-sub">{session.totals.unpricedCalls} unpriced</div>
                 </div>
                 <div className="card">
                   <div className="kpi-label">Context Window</div>
-                  <div className="kpi-value">
-                    {session.context
-                      ? (session.context.pct !== null
-                          ? `${session.context.pct.toFixed(1)}%`
-                          : fmtTok(session.context.currentTokens))
-                      : '-'}
+                  <div className="kpi-value-row">
+                    <div className="kpi-value">
+                      {session.context
+                        ? (session.context.pct !== null
+                            ? `${session.context.pct.toFixed(1)}%`
+                            : fmtTok(session.context.currentTokens))
+                        : '-'}
+                    </div>
+                    {sessionDeltas.context && (
+                      <span key={`sx-${sessionDeltas.context.seq}`} className="delta-pop">+{fmtTok(sessionDeltas.context.value)}</span>
+                    )}
                   </div>
                   <div className="kpi-sub">
                     {session.context
