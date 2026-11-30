@@ -4,8 +4,28 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inferProvider, scanTranscriptFile } from '../lib/scanner.mjs'
+import { LiveCoordinator } from '../lib/live.mjs'
 import { summarizeQuotaPools } from '../lib/quota.mjs'
 import { CostStore } from '../lib/store.mjs'
+
+test('LiveCoordinator debounces rapid triggers and wakes long-poll waiters', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-cost-live-'))
+  const live = new LiveCoordinator({ dataDir: dir, antigravityHome: dir, debounceMs: 40 })
+  await live.start()
+  try {
+    const startVer = live.version
+    const waitPromise = live.waitForUpdate(startVer, 2000)
+    live.trigger()
+    live.trigger()
+    live.trigger()
+    const res = await waitPromise
+    assert.equal(res.changed, true)
+    assert.equal(res.version, startVer + 1)
+  } finally {
+    await live.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 test('summarizeQuotaPools groups Gemini and Claude/GPT quota pools', () => {
   const pools = summarizeQuotaPools([

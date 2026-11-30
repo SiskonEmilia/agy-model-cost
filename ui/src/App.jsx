@@ -158,7 +158,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [error, setError] = useState(null)
-  const revisionRef = useRef('')
+  const versionRef = useRef(0)
   const connectedRef = useRef(false)
 
   const callServer = useCallback(async (name, args = {}) => {
@@ -212,6 +212,7 @@ export default function App() {
       if (sc?.report) setReport(sc.report)
       if (sc?.session) setSession(sc.session)
       if (sc?.accountUsage) setAccountUsage(sc.accountUsage)
+      if (typeof sc?.version === 'number') versionRef.current = sc.version
       setLoading(false)
     }
     mcpApp.onhostcontextchanged = (ctx) => {
@@ -224,13 +225,13 @@ export default function App() {
       const ctx = mcpApp.getHostContext()
       if (ctx?.theme) applyDocumentTheme(ctx.theme)
       if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
-      const data = await callServer('app_poll_updates', {
-        lastRevision: '',
+      const data = await callServer('app_wait_update', {
+        sinceVersion: 0,
         range: 'all',
         groupBy: 'model',
         excludedProviders: [],
       }).catch(() => ({}))
-      if (data.revision) revisionRef.current = data.revision
+      if (typeof data.version === 'number') versionRef.current = data.version
       if (data.report) setReport(data.report)
       if (data.session) setSession(data.session)
       if (data.accountUsage) setAccountUsage(data.accountUsage)
@@ -243,46 +244,44 @@ export default function App() {
 
   useEffect(() => {
     if (!autoRefresh) return
-    let timer = null
     let cancelled = false
+    let waiting = false
 
-    const tick = async () => {
-      if (cancelled) return
-      if (connectedRef.current && document.visibilityState === 'visible') {
-        try {
-          const data = await callServer('app_poll_updates', {
-            lastRevision: revisionRef.current,
+    const waitLoop = async () => {
+      if (cancelled || waiting) return
+      waiting = true
+      try {
+        while (!cancelled && connectedRef.current && document.visibilityState === 'visible') {
+          const data = await callServer('app_wait_update', {
+            sinceVersion: versionRef.current,
             conversationId: session?.conversation?.id,
             range,
             groupBy,
             excludedProviders,
           })
-          if (!cancelled && data.revision) {
-            revisionRef.current = data.revision
-            if (data.changed) {
-              if (data.report) setReport(data.report)
-              if (data.session) setSession(data.session)
-              if (data.accountUsage) setAccountUsage(data.accountUsage)
-            }
+          if (cancelled) break
+          if (typeof data.version === 'number') versionRef.current = data.version
+          if (data.changed) {
+            if (data.report) setReport(data.report)
+            if (data.session) setSession(data.session)
+            if (data.accountUsage) setAccountUsage(data.accountUsage)
           }
-        } catch {
-          // ignore transient poll error
         }
+      } catch {
+        // retry gently if connection hiccups
+        if (!cancelled) setTimeout(() => { waiting = false; waitLoop() }, 2000)
+        return
       }
-      if (!cancelled) timer = setTimeout(tick, 4000)
+      waiting = false
     }
 
-    timer = setTimeout(tick, 4000)
+    waitLoop()
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        clearTimeout(timer)
-        timer = setTimeout(tick, 300)
-      }
+      if (document.visibilityState === 'visible') waitLoop()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       cancelled = true
-      clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [autoRefresh, callServer, session?.conversation?.id, range, groupBy, excludedProviders])

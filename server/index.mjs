@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
+import { LiveCoordinator } from '../lib/live.mjs'
 import { fetchAccountUsage } from '../lib/quota.mjs'
-import { getLogsRevision } from '../lib/scanner.mjs'
 import { CostStore, getDefaultDataDir } from '../lib/store.mjs'
 
 const PACKAGE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,6 +37,15 @@ function formatTokens(n) {
 const dataDir = parseDataDir(process.argv.slice(2))
 const store = new CostStore({ dataDir })
 await store.init()
+const live = new LiveCoordinator({ dataDir, antigravityHome: store.antigravityHome })
+await live.start()
+
+const shutdown = async () => {
+  await live.close()
+  process.exit(0)
+}
+process.once('SIGINT', shutdown)
+process.once('SIGTERM', shutdown)
 
 const server = new McpServer(
   { name: 'agy-model-cost', version: '0.1.0' },
@@ -97,7 +106,7 @@ server.registerTool(
     ])
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { view, report, session, accountUsage },
+      structuredContent: { view, version: live.version, report, session, accountUsage },
     }
   },
 )
@@ -126,7 +135,7 @@ server.registerTool(
     ])
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { view: 'session', session, accountUsage },
+      structuredContent: { view: 'session', version: live.version, session, accountUsage },
     }
   },
 )
@@ -247,12 +256,12 @@ server.registerTool(
 )
 
 server.registerTool(
-  'app_poll_updates',
+  'app_wait_update',
   {
-    title: 'Poll Log Updates',
-    description: 'App-only lightweight check for transcript.jsonl changes; returns fresh data only when logs changed.',
+    title: 'Wait for Log Update',
+    description: 'App-only long-poll tool: blocks until a hook or file watch event advances the version, or times out.',
     inputSchema: {
-      lastRevision: z.string().optional(),
+      sinceVersion: z.number().optional(),
       conversationId: z.string().optional(),
       range: z.enum(['all', 'today', '7d', '30d']).optional(),
       groupBy: z.enum(['model', 'provider', 'conversation', 'day', 'phase']).optional(),
@@ -261,11 +270,11 @@ server.registerTool(
     _meta: { ui: { visibility: ['app'] } },
   },
   async (args = {}) => {
-    const revision = await getLogsRevision(store.antigravityHome)
-    if (args.lastRevision && args.lastRevision === revision) {
+    const waitResult = await live.waitForUpdate(args.sinceVersion ?? live.version, 25_000)
+    if (!waitResult.changed) {
       return {
         content: [{ type: 'text', text: 'ok' }],
-        structuredContent: { changed: false, revision },
+        structuredContent: { changed: false, version: waitResult.version },
       }
     }
     const [report, session, accountUsage] = await Promise.all([
@@ -279,7 +288,7 @@ server.registerTool(
     ])
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { changed: true, revision, report, session, accountUsage },
+      structuredContent: { changed: true, version: waitResult.version, report, session, accountUsage },
     }
   },
 )
