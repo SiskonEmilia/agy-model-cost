@@ -26,6 +26,109 @@ function fmtRate(n) {
   return `$${n.toFixed(2)}`
 }
 
+function calcCacheHit(totals) {
+  if (!totals) return '0.0'
+  const denom = (totals.input || 0) + (totals.cacheRead || 0)
+  if (denom <= 0) return '0.0'
+  return (((totals.cacheRead || 0) / denom) * 100).toFixed(1)
+}
+
+function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
+  const [hoveredBar, setHoveredBar] = useState(null)
+
+  const maxBarValue = useMemo(() => {
+    if (!series?.length) return 1
+    let max = 0
+    for (const item of series) {
+      const val = chartMetric === 'cost'
+        ? (item.cost || 0)
+        : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
+      if (val > max) max = val
+    }
+    return max || 1
+  }, [series, chartMetric])
+
+  return (
+    <div className="card">
+      <div className="section-header">
+        <h2 className="section-title">
+          {seriesMode === 'hourly' ? '24h Usage' : 'Daily Usage'}
+          {hoveredBar ? ` · ${hoveredBar.date || `${hoveredBar.hour}:00`}: ${fmtUsd(hoveredBar.cost)} (${fmtTok((hoveredBar.inputTokens || 0) + (hoveredBar.cacheReadTokens || 0) + (hoveredBar.outputTokens || 0))} tok)` : ''}
+        </h2>
+        <div className="pill-group">
+          <button className={`pill ${chartMetric === 'cost' ? 'active' : ''}`} onClick={() => onMetricChange('cost')}>Cost</button>
+          <button className={`pill ${chartMetric === 'tokens' ? 'active' : ''}`} onClick={() => onMetricChange('tokens')}>Tokens</button>
+        </div>
+      </div>
+
+      {!series?.length ? (
+        <div className="empty">No usage in selected range.</div>
+      ) : (
+        <>
+          <div className="chart-wrap">
+            {series.map((item, idx) => {
+              const total = chartMetric === 'cost'
+                ? (item.cost || 0)
+                : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
+              const heightPct = total > 0 ? Math.max(4, (total / maxBarValue) * 100) : 0
+              const offPeak = item.offpeakCost || 0
+              const peak = item.peakCost || 0
+              const flat = Math.max(0, (item.cost || 0) - offPeak - peak)
+              const segs = chartMetric === 'cost'
+                ? [
+                    { v: flat, color: '#3b82f6' },
+                    { v: offPeak, color: '#22c55e' },
+                    { v: peak, color: '#eab308' },
+                  ]
+                : [
+                    { v: item.cacheReadTokens || 0, color: '#93c5fd' },
+                    { v: item.inputTokens || 0, color: '#3b82f6' },
+                    { v: item.outputTokens || 0, color: '#1d4ed8' },
+                  ]
+              return (
+                <div
+                  key={item.date ?? item.hour ?? idx}
+                  className="bar-col"
+                  onMouseEnter={() => setHoveredBar(item)}
+                  onMouseLeave={() => setHoveredBar(null)}
+                >
+                  <div className="bar-stack" style={{ height: `${heightPct}%` }}>
+                    {segs.map((s, si) => s.v > 0 ? (
+                      <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color, minHeight: '2px' }} />
+                    ) : null)}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          <div className="chart-axis">
+            <span>{seriesMode === 'hourly' ? '00:00' : series[0]?.date}</span>
+            {seriesMode === 'hourly' && <span>06:00</span>}
+            {seriesMode === 'hourly' && <span>12:00</span>}
+            {seriesMode === 'hourly' && <span>18:00</span>}
+            <span>{seriesMode === 'hourly' ? '23:00' : series[series.length - 1]?.date}</span>
+          </div>
+          <div className="chart-legend">
+            {chartMetric === 'cost' ? (
+              <>
+                <span className="legend-item"><span className="dot" style={{ background: '#3b82f6' }} />Standard</span>
+                <span className="legend-item"><span className="dot" style={{ background: '#eab308' }} />Peak</span>
+                <span className="legend-item"><span className="dot" style={{ background: '#22c55e' }} />Off-Peak</span>
+              </>
+            ) : (
+              <>
+                <span className="legend-item"><span className="dot" style={{ background: '#93c5fd' }} />Cache Read</span>
+                <span className="legend-item"><span className="dot" style={{ background: '#3b82f6' }} />Input</span>
+                <span className="legend-item"><span className="dot" style={{ background: '#1d4ed8' }} />Output</span>
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
   const [tab, setTab] = useState('global')
   const [range, setRange] = useState('all')
@@ -36,7 +139,6 @@ export default function App() {
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshingMap, setRefreshingMap] = useState(false)
-  const [hoveredBar, setHoveredBar] = useState(null)
   const [editingRoute, setEditingRoute] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
@@ -157,24 +259,10 @@ export default function App() {
     await Promise.all([loadReport(), loadSession(session?.conversation?.id)])
   }
 
-  const maxBarValue = useMemo(() => {
-    if (!report?.series?.length) return 1
-    let max = 0
-    for (const item of report.series) {
-      const val = chartMetric === 'cost'
-        ? (item.cost || 0)
-        : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
-      if (val > max) max = val
-    }
-    return max || 1
-  }, [report, chartMetric])
-
   const totalTokens = report
     ? report.totals.input + report.totals.cacheRead + report.totals.cacheWrite + report.totals.output
     : 0
-  const cacheHitPct = totalTokens > 0 && report
-    ? ((report.totals.cacheRead / (report.totals.input + report.totals.cacheRead || 1)) * 100).toFixed(1)
-    : '0.0'
+  const cacheHitPct = calcCacheHit(report?.totals)
 
   return (
     <div className="app">
@@ -294,83 +382,12 @@ export default function App() {
             </div>
           </div>
 
-          <div className="card">
-            <div className="section-header">
-              <h2 className="section-title">
-                {report.seriesMode === 'hourly' ? '24h Usage' : 'Daily Usage'}
-                {hoveredBar ? ` · ${hoveredBar.date || `${hoveredBar.hour}:00`}: ${fmtUsd(hoveredBar.cost)} (${fmtTok((hoveredBar.inputTokens || 0) + (hoveredBar.cacheReadTokens || 0) + (hoveredBar.outputTokens || 0))} tok)` : ''}
-              </h2>
-              <div className="pill-group">
-                <button className={`pill ${chartMetric === 'cost' ? 'active' : ''}`} onClick={() => setChartMetric('cost')}>Cost</button>
-                <button className={`pill ${chartMetric === 'tokens' ? 'active' : ''}`} onClick={() => setChartMetric('tokens')}>Tokens</button>
-              </div>
-            </div>
-
-            {report.series.length === 0 ? (
-              <div className="empty">No usage in selected range.</div>
-            ) : (
-              <>
-                <div className="chart-wrap">
-                  {report.series.map((item, idx) => {
-                    const total = chartMetric === 'cost'
-                      ? (item.cost || 0)
-                      : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
-                    const heightPct = total > 0 ? Math.max(4, (total / maxBarValue) * 100) : 0
-                    const offPeak = item.offpeakCost || 0
-                    const peak = item.peakCost || 0
-                    const flat = Math.max(0, (item.cost || 0) - offPeak - peak)
-                    const segs = chartMetric === 'cost'
-                      ? [
-                          { v: flat, color: '#3b82f6' },
-                          { v: offPeak, color: '#22c55e' },
-                          { v: peak, color: '#eab308' },
-                        ]
-                      : [
-                          { v: item.cacheReadTokens || 0, color: '#93c5fd' },
-                          { v: item.inputTokens || 0, color: '#3b82f6' },
-                          { v: item.outputTokens || 0, color: '#1d4ed8' },
-                        ]
-                    return (
-                      <div
-                        key={item.date ?? item.hour ?? idx}
-                        className="bar-col"
-                        onMouseEnter={() => setHoveredBar(item)}
-                        onMouseLeave={() => setHoveredBar(null)}
-                      >
-                        <div className="bar-stack" style={{ height: `${heightPct}%` }}>
-                          {segs.map((s, si) => s.v > 0 ? (
-                            <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color, minHeight: '2px' }} />
-                          ) : null)}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-                <div className="chart-axis">
-                  <span>{report.seriesMode === 'hourly' ? '00:00' : report.series[0]?.date}</span>
-                  {report.seriesMode === 'hourly' && <span>06:00</span>}
-                  {report.seriesMode === 'hourly' && <span>12:00</span>}
-                  {report.seriesMode === 'hourly' && <span>18:00</span>}
-                  <span>{report.seriesMode === 'hourly' ? '23:00' : report.series[report.series.length - 1]?.date}</span>
-                </div>
-                <div className="chart-legend">
-                  {chartMetric === 'cost' ? (
-                    <>
-                      <span className="legend-item"><span className="dot" style={{ background: '#3b82f6' }} />Standard</span>
-                      <span className="legend-item"><span className="dot" style={{ background: '#eab308' }} />Peak</span>
-                      <span className="legend-item"><span className="dot" style={{ background: '#22c55e' }} />Off-Peak</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="legend-item"><span className="dot" style={{ background: '#93c5fd' }} />Cache Read</span>
-                      <span className="legend-item"><span className="dot" style={{ background: '#3b82f6' }} />Input</span>
-                      <span className="legend-item"><span className="dot" style={{ background: '#1d4ed8' }} />Output</span>
-                    </>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+          <UsageChart
+            series={report.series}
+            seriesMode={report.seriesMode}
+            chartMetric={chartMetric}
+            onMetricChange={setChartMetric}
+          />
 
           <div className="card">
             <div className="section-header">
@@ -444,16 +461,28 @@ export default function App() {
                   </div>
                 </div>
                 <div className="card">
+                  <div className="kpi-label">Total Tokens</div>
+                  <div className="kpi-value">
+                    {fmtTok(session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output)}
+                  </div>
+                  <div className="kpi-sub">
+                    Cache hit {calcCacheHit(session.totals)}% · {fmtTok(session.totals.input)} / {fmtTok(session.totals.cacheRead)} / {fmtTok(session.totals.output)}
+                  </div>
+                </div>
+                <div className="card">
                   <div className="kpi-label">Calls</div>
                   <div className="kpi-value">{session.totals.calls}</div>
                   <div className="kpi-sub">{session.totals.unpricedCalls} unpriced</div>
                 </div>
-                <div className="card">
-                  <div className="kpi-label">Input / Cache / Output</div>
-                  <div className="kpi-value" style={{ fontSize: 15 }}>
-                    {fmtTok(session.totals.input)} / {fmtTok(session.totals.cacheRead)} / {fmtTok(session.totals.output)}
-                  </div>
-                </div>
+              </div>
+
+              <div style={{ marginBottom: 14 }}>
+                <UsageChart
+                  series={session.series}
+                  seriesMode={session.seriesMode}
+                  chartMetric={chartMetric}
+                  onMetricChange={setChartMetric}
+                />
               </div>
 
               <table>

@@ -84,6 +84,12 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     assert.equal(after.seriesMode, 'hourly')
     assert.equal(after.series.length, 24)
     assert.ok(after.series.some(b => b.cost > 0 && b.inputTokens > 0))
+
+    const session = await store.getConversationCost('conv-1')
+    assert.equal(session.found, true)
+    assert.equal(session.seriesMode, 'hourly')
+    assert.equal(session.series.length, 24)
+    assert.ok(session.series.some(b => b.cost > 0 && b.inputTokens > 0))
   } finally {
     await rm(root, { recursive: true, force: true })
   }
