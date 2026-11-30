@@ -70,18 +70,17 @@ server.registerTool(
   'open_model_cost',
   {
     title: 'Model Cost',
-    description: 'Open the interactive Model Cost dashboard showing global spend, daily/hourly charts, per-model breakdowns, and LiteLLM price mappings.',
+    description: 'Open the global Model Cost dashboard.',
     inputSchema: {
       view: z.enum(['global', 'session']).optional(),
       conversationId: z.string().optional(),
       range: z.enum(['all', 'today', '7d', '30d']).optional(),
     },
     _meta: {
-      ui: { resourceUri: APP_URI },
+      ui: { resourceUri: APP_URI, visibility: ['app'] },
       'com.google.antigravity/ui': {
         entrypoints: [
           { type: 'global', title: 'Model Cost' },
-          { type: 'aux_pane', title: 'Model Cost' },
         ],
       },
     },
@@ -93,16 +92,8 @@ server.registerTool(
       store.getReport({ range, groupBy: 'model' }),
       store.getConversationCost(args.conversationId),
     ])
-    const totalTokens = report.totals.input + report.totals.cacheRead + report.totals.cacheWrite + report.totals.output
-    const summary = [
-      `Model Cost (${range}): ${formatUsd(report.totals.cost)} across ${report.scanned.total} conversations (${report.totals.calls} calls, ${formatTokens(totalTokens)} tokens).`,
-      report.totals.unpricedCalls > 0
-        ? `${report.totals.unpricedCalls} calls are unpriced (map models in the Price Mapping tab).`
-        : null,
-    ].filter(Boolean).join(' ')
-
     return {
-      content: [{ type: 'text', text: summary }],
+      content: [{ type: 'text', text: 'ok' }],
       structuredContent: { view, report, session },
     }
   },
@@ -111,28 +102,24 @@ server.registerTool(
 server.registerTool(
   'get_conversation_cost',
   {
-    title: 'Conversation Cost',
-    description: 'Show model spend, token usage, subagent attribution, and per-model rates for a specific conversation (or the latest active conversation).',
+    title: 'Session Cost',
+    description: 'Open the current conversation cost detail.',
     inputSchema: {
       conversationId: z.string().optional(),
     },
     _meta: {
-      ui: { resourceUri: APP_URI },
+      ui: { resourceUri: APP_URI, visibility: ['app'] },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Session Cost' },
+        ],
+      },
     },
   },
   async (args = {}) => {
     const session = await store.getConversationCost(args.conversationId)
-    if (!session.found) {
-      return {
-        content: [{ type: 'text', text: 'No conversation logs found yet.' }],
-        structuredContent: { view: 'session', session },
-      }
-    }
-    const totalTokens = session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output
-    const subText = session.subagents.length > 0 ? ` (includes ${session.subagents.length} subagents)` : ''
-    const summary = `Conversation "${session.conversation.title}": ${formatUsd(session.totals.cost)}${subText}, ${session.totals.calls} calls, ${formatTokens(totalTokens)} tokens.`
     return {
-      content: [{ type: 'text', text: summary }],
+      content: [{ type: 'text', text: 'ok' }],
       structuredContent: { view: 'session', session },
     }
   },

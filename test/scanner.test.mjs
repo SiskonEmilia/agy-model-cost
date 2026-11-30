@@ -63,6 +63,15 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     const store = new CostStore({ dataDir, antigravityHome: agyHome })
     await store.init()
 
+    const effortPriced = store.priceRow({
+      provider: 'gemini',
+      model: 'gemini-2.5-pro-high',
+      timeMs: Date.now(),
+      usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 100 },
+    })
+    assert.equal(effortPriced.priced, true)
+    assert.ok(effortPriced.cost > 0)
+
     const before = await store.getReport({ range: 'all', groupBy: 'model' })
     assert.equal(before.scanned.total, 1)
     assert.equal(before.totals.calls, 1)
