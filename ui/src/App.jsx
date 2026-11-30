@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   App as McpApp,
   applyDocumentTheme,
@@ -151,12 +151,15 @@ export default function App() {
   const [report, setReport] = useState(null)
   const [session, setSession] = useState(null)
   const [accountUsage, setAccountUsage] = useState(null)
+  const [autoRefresh, setAutoRefresh] = useState(true)
   const [loading, setLoading] = useState(true)
   const [refreshingMap, setRefreshingMap] = useState(false)
   const [editingRoute, setEditingRoute] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [error, setError] = useState(null)
+  const revisionRef = useRef('')
+  const connectedRef = useRef(false)
 
   const callServer = useCallback(async (name, args = {}) => {
     const res = await mcpApp.callServerTool({ name, arguments: args })
@@ -217,23 +220,72 @@ export default function App() {
     }
 
     mcpApp.connect().then(async () => {
+      connectedRef.current = true
       const ctx = mcpApp.getHostContext()
       if (ctx?.theme) applyDocumentTheme(ctx.theme)
       if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
-      const [rData, sData, uData] = await Promise.all([
-        callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
-        callServer('app_get_session', {}).catch(() => ({})),
-        callServer('app_get_account_usage', {}).catch(() => ({})),
-      ])
-      if (rData.report) setReport(rData.report)
-      if (sData.session) setSession(sData.session)
-      if (uData.accountUsage) setAccountUsage(uData.accountUsage)
+      const data = await callServer('app_poll_updates', {
+        lastRevision: '',
+        range: 'all',
+        groupBy: 'model',
+        excludedProviders: [],
+      }).catch(() => ({}))
+      if (data.revision) revisionRef.current = data.revision
+      if (data.report) setReport(data.report)
+      if (data.session) setSession(data.session)
+      if (data.accountUsage) setAccountUsage(data.accountUsage)
       setLoading(false)
     }).catch((err) => {
       setError(err?.message || 'Failed to connect to host')
       setLoading(false)
     })
   }, [callServer])
+
+  useEffect(() => {
+    if (!autoRefresh) return
+    let timer = null
+    let cancelled = false
+
+    const tick = async () => {
+      if (cancelled) return
+      if (connectedRef.current && document.visibilityState === 'visible') {
+        try {
+          const data = await callServer('app_poll_updates', {
+            lastRevision: revisionRef.current,
+            conversationId: session?.conversation?.id,
+            range,
+            groupBy,
+            excludedProviders,
+          })
+          if (!cancelled && data.revision) {
+            revisionRef.current = data.revision
+            if (data.changed) {
+              if (data.report) setReport(data.report)
+              if (data.session) setSession(data.session)
+              if (data.accountUsage) setAccountUsage(data.accountUsage)
+            }
+          }
+        } catch {
+          // ignore transient poll error
+        }
+      }
+      if (!cancelled) timer = setTimeout(tick, 4000)
+    }
+
+    timer = setTimeout(tick, 4000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        clearTimeout(timer)
+        timer = setTimeout(tick, 300)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [autoRefresh, callServer, session?.conversation?.id, range, groupBy, excludedProviders])
 
   useEffect(() => {
     if (!editingRoute) return
@@ -316,6 +368,13 @@ export default function App() {
         </div>
 
         <div className="actions">
+          <button
+            className={`pill ${autoRefresh ? 'active' : ''}`}
+            onClick={() => setAutoRefresh(v => !v)}
+            title="Auto-refresh when conversation logs update"
+          >
+            {autoRefresh ? 'Live' : 'Paused'}
+          </button>
           <button className="btn" onClick={handleRefreshCostMap} disabled={refreshingMap}>
             {refreshingMap ? 'Updating...' : 'Update Cost Map'}
           </button>

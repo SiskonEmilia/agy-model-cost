@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { fetchAccountUsage } from '../lib/quota.mjs'
+import { getLogsRevision } from '../lib/scanner.mjs'
 import { CostStore, getDefaultDataDir } from '../lib/store.mjs'
 
 const PACKAGE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -241,6 +242,44 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: { accountUsage },
+    }
+  },
+)
+
+server.registerTool(
+  'app_poll_updates',
+  {
+    title: 'Poll Log Updates',
+    description: 'App-only lightweight check for transcript.jsonl changes; returns fresh data only when logs changed.',
+    inputSchema: {
+      lastRevision: z.string().optional(),
+      conversationId: z.string().optional(),
+      range: z.enum(['all', 'today', '7d', '30d']).optional(),
+      groupBy: z.enum(['model', 'provider', 'conversation', 'day', 'phase']).optional(),
+      excludedProviders: z.array(z.string()).optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args = {}) => {
+    const revision = await getLogsRevision(store.antigravityHome)
+    if (args.lastRevision && args.lastRevision === revision) {
+      return {
+        content: [{ type: 'text', text: 'ok' }],
+        structuredContent: { changed: false, revision },
+      }
+    }
+    const [report, session, accountUsage] = await Promise.all([
+      store.getReport({
+        range: args.range || 'all',
+        groupBy: args.groupBy || 'model',
+        excludedProviders: args.excludedProviders || [],
+      }),
+      store.getConversationCost(args.conversationId),
+      fetchAccountUsage(),
+    ])
+    return {
+      content: [{ type: 'text', text: 'ok' }],
+      structuredContent: { changed: true, revision, report, session, accountUsage },
     }
   },
 )
