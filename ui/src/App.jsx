@@ -332,19 +332,26 @@ export default function App() {
                         ]
                     return (
                       <div
-                        key={item.date || item.hour || idx}
+                        key={item.date ?? item.hour ?? idx}
                         className="bar-col"
                         onMouseEnter={() => setHoveredBar(item)}
                         onMouseLeave={() => setHoveredBar(null)}
                       >
                         <div className="bar-stack" style={{ height: `${heightPct}%` }}>
                           {segs.map((s, si) => s.v > 0 ? (
-                            <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color }} />
+                            <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color, minHeight: '2px' }} />
                           ) : null)}
                         </div>
                       </div>
                     )
                   })}
+                </div>
+                <div className="chart-axis">
+                  <span>{report.seriesMode === 'hourly' ? '00:00' : report.series[0]?.date}</span>
+                  {report.seriesMode === 'hourly' && <span>06:00</span>}
+                  {report.seriesMode === 'hourly' && <span>12:00</span>}
+                  {report.seriesMode === 'hourly' && <span>18:00</span>}
+                  <span>{report.seriesMode === 'hourly' ? '23:00' : report.series[report.series.length - 1]?.date}</span>
                 </div>
                 <div className="chart-legend">
                   {chartMetric === 'cost' ? (

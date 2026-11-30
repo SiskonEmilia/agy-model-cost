@@ -81,6 +81,9 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     const after = await store.getReport({ range: 'all', groupBy: 'model' })
     assert.equal(after.totals.unpricedCalls, 0)
     assert.ok(after.totals.cost > 0)
+    assert.equal(after.seriesMode, 'hourly')
+    assert.equal(after.series.length, 24)
+    assert.ok(after.series.some(b => b.cost > 0 && b.inputTokens > 0))
   } finally {
     await rm(root, { recursive: true, force: true })
   }

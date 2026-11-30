@@ -232,6 +232,15 @@ body {
   color: var(--color-text-secondary, #71717a);
 }
 
+.chart-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--color-text-secondary, #71717a);
+  font-variant-numeric: tabular-nums;
+}
+
 .legend-item {
   display: flex;
   align-items: center;
