@@ -33,6 +33,19 @@ function calcCacheHit(totals) {
   return (((totals.cacheRead || 0) / denom) * 100).toFixed(1)
 }
 
+function fmtResetIn(isoTime) {
+  if (!isoTime) return ''
+  const ms = Date.parse(isoTime) - Date.now()
+  if (!Number.isFinite(ms) || ms <= 0) return 'Resetting soon'
+  const totalMin = Math.floor(ms / 60_000)
+  const days = Math.floor(totalMin / 1440)
+  const hours = Math.floor((totalMin % 1440) / 60)
+  const mins = totalMin % 60
+  if (days > 0) return `Resets in ${days}d ${hours}h`
+  if (hours > 0) return `Resets in ${hours}h ${mins}m`
+  return `Resets in ${mins}m`
+}
+
 function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
   const [hoveredBar, setHoveredBar] = useState(null)
 
@@ -137,6 +150,7 @@ export default function App() {
   const [excludedProviders, setExcludedProviders] = useState([])
   const [report, setReport] = useState(null)
   const [session, setSession] = useState(null)
+  const [accountUsage, setAccountUsage] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshingMap, setRefreshingMap] = useState(false)
   const [editingRoute, setEditingRoute] = useState(null)
@@ -175,6 +189,15 @@ export default function App() {
     }
   }, [callServer])
 
+  const loadAccountUsage = useCallback(async () => {
+    try {
+      const data = await callServer('app_get_account_usage', {})
+      if (data.accountUsage) setAccountUsage(data.accountUsage)
+    } catch {
+      // optional
+    }
+  }, [callServer])
+
   useEffect(() => {
     mcpApp.ontoolinput = () => {
       setLoading(true)
@@ -185,6 +208,7 @@ export default function App() {
       else if (sc?.view === 'global') setTab('global')
       if (sc?.report) setReport(sc.report)
       if (sc?.session) setSession(sc.session)
+      if (sc?.accountUsage) setAccountUsage(sc.accountUsage)
       setLoading(false)
     }
     mcpApp.onhostcontextchanged = (ctx) => {
@@ -196,12 +220,14 @@ export default function App() {
       const ctx = mcpApp.getHostContext()
       if (ctx?.theme) applyDocumentTheme(ctx.theme)
       if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
-      const [rData, sData] = await Promise.all([
+      const [rData, sData, uData] = await Promise.all([
         callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
         callServer('app_get_session', {}).catch(() => ({})),
+        callServer('app_get_account_usage', {}).catch(() => ({})),
       ])
       if (rData.report) setReport(rData.report)
       if (sData.session) setSession(sData.session)
+      if (uData.accountUsage) setAccountUsage(uData.accountUsage)
       setLoading(false)
     }).catch((err) => {
       setError(err?.message || 'Failed to connect to host')
@@ -293,11 +319,35 @@ export default function App() {
           <button className="btn" onClick={handleRefreshCostMap} disabled={refreshingMap}>
             {refreshingMap ? 'Updating...' : 'Update Cost Map'}
           </button>
-          <button className="btn btn-primary" onClick={() => Promise.all([loadReport(), loadSession(session?.conversation?.id)])} disabled={loading}>
+          <button className="btn btn-primary" onClick={() => Promise.all([loadReport(), loadSession(session?.conversation?.id), loadAccountUsage()])} disabled={loading}>
             {loading ? 'Loading...' : 'Refresh'}
           </button>
         </div>
       </header>
+
+      {accountUsage?.available && (
+        <div className="account-bar">
+          <div className="account-tier">
+            <span className="badge badge-ok">{accountUsage.tierName || 'Account'}</span>
+            {accountUsage.promptCredits !== null && (
+              <span className="subtitle">Credits: {accountUsage.promptCredits}</span>
+            )}
+          </div>
+          <div className="account-pools">
+            {accountUsage.pools.map((pool) => (
+              <div key={pool.name} className="pool-chip">
+                <span className="pool-name">{pool.name}</span>
+                <span className="pool-pct" style={{ color: pool.remainingPct <= 20 ? '#dc2626' : pool.remainingPct <= 50 ? '#ca8a04' : '#16a34a' }}>
+                  {pool.remainingPct}% left
+                </span>
+                {pool.resetTime && (
+                  <span className="subtitle">· {fmtResetIn(pool.resetTime)}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="card" style={{ borderColor: '#dc2626', color: '#dc2626' }}>

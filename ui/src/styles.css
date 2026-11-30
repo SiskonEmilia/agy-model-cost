@@ -308,6 +308,47 @@ td {
   transition: width 0.2s ease;
 }
 
+.account-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));
+  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.18));
+}
+
+.account-tier {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-pools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.pool-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pool-name {
+  font-weight: 500;
+}
+
+.pool-pct {
+  font-weight: 600;
+}
+
 .badge {
   display: inline-block;
   padding: 2px 7px;

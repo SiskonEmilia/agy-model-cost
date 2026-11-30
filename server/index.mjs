@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
+import { fetchAccountUsage } from '../lib/quota.mjs'
 import { CostStore, getDefaultDataDir } from '../lib/store.mjs'
 
 const PACKAGE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -88,13 +89,14 @@ server.registerTool(
   async (args = {}) => {
     const view = args.view || 'global'
     const range = args.range || 'all'
-    const [report, session] = await Promise.all([
+    const [report, session, accountUsage] = await Promise.all([
       store.getReport({ range, groupBy: 'model' }),
       store.getConversationCost(args.conversationId),
+      fetchAccountUsage(),
     ])
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { view, report, session },
+      structuredContent: { view, report, session, accountUsage },
     }
   },
 )
@@ -117,10 +119,13 @@ server.registerTool(
     },
   },
   async (args = {}) => {
-    const session = await store.getConversationCost(args.conversationId)
+    const [session, accountUsage] = await Promise.all([
+      store.getConversationCost(args.conversationId),
+      fetchAccountUsage(),
+    ])
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { view: 'session', session },
+      structuredContent: { view: 'session', session, accountUsage },
     }
   },
 )
@@ -219,6 +224,23 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: { costMap },
+    }
+  },
+)
+
+server.registerTool(
+  'app_get_account_usage',
+  {
+    title: 'Get Account Usage',
+    description: 'App-only tool to fetch current account quota usage.',
+    inputSchema: {},
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async () => {
+    const accountUsage = await fetchAccountUsage()
+    return {
+      content: [{ type: 'text', text: 'ok' }],
+      structuredContent: { accountUsage },
     }
   },
 )

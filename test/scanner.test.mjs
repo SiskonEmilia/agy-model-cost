@@ -4,7 +4,21 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inferProvider, scanTranscriptFile } from '../lib/scanner.mjs'
+import { summarizeQuotaPools } from '../lib/quota.mjs'
 import { CostStore } from '../lib/store.mjs'
+
+test('summarizeQuotaPools groups Gemini and Claude/GPT quota pools', () => {
+  const pools = summarizeQuotaPools([
+    { label: 'Gemini 4 Hydrogen (Medium)', quotaInfo: { remainingFraction: 0.823, resetTime: '2026-11-30T10:00:00Z' } },
+    { label: 'Claude Opus 5.5 (Medium)', quotaInfo: { remainingFraction: 1.0, resetTime: '2026-11-30T12:00:00Z' } },
+    { label: 'GPT-OSS 120B (Medium)', quotaInfo: { remainingFraction: 0.95, resetTime: '2026-11-30T12:00:00Z' } },
+  ])
+  assert.equal(pools.length, 2)
+  assert.equal(pools[0].name, 'Gemini Models')
+  assert.equal(pools[0].remainingPct, 82.3)
+  assert.equal(pools[1].name, 'Claude & GPT')
+  assert.equal(pools[1].remainingPct, 95)
+})
 
 test('inferProvider maps Antigravity model prefixes', () => {
   assert.equal(inferProvider('gemini-2.5-pro'), 'gemini')
