@@ -87,6 +87,48 @@ function fmtResetIn(isoTime) {
   return `Resets in ${mins}m`
 }
 
+function fmtDurationMs(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '0m'
+  const totalMin = Math.max(1, Math.floor(ms / 60_000))
+  const days = Math.floor(totalMin / 1440)
+  const hours = Math.floor((totalMin % 1440) / 60)
+  const mins = totalMin % 60
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${mins}m`
+  return `${mins}m`
+}
+
+function fmtForecast(forecast) {
+  if (!forecast) return null
+  switch (forecast.status) {
+    case 'exhausted':
+      return { text: 'Exhausted', cls: 'forecast-risk' }
+    case 'at_risk':
+      return {
+        text: `Runs out in ~${fmtDurationMs(forecast.etaMs)} (before reset)`,
+        cls: 'forecast-risk',
+      }
+    case 'tight':
+      return {
+        text: `Tight (~${forecast.projectedRemainingAtResetPct}% left at reset)`,
+        cls: 'forecast-warn',
+      }
+    case 'ok':
+      return {
+        text: `On track (~${forecast.projectedRemainingAtResetPct}% left at reset)`,
+        cls: 'forecast-ok',
+      }
+    case 'idle':
+      return { text: 'Full (idle)', cls: 'forecast-muted' }
+    case 'early':
+      return { text: 'Tracking pace…', cls: 'forecast-muted' }
+    case 'resetting':
+      return { text: 'Resetting soon', cls: 'forecast-muted' }
+    default:
+      return null
+  }
+}
+
 /**
  * Track incremental positive deltas for a scoped metric object, accumulating
  * consecutive updates while an existing badge is still animating.
@@ -767,37 +809,82 @@ export default function App() {
                 <span className="subtitle">· Flow Credits: {accountUsage.flowCredits}</span>
               )}
             </div>
-            <span className="subtitle">Active quota window</span>
+            <span className="subtitle">
+              {accountUsage.groups?.length > 0 ? '5h & Weekly quota' : 'Active quota window'}
+            </span>
           </div>
-          <div className="account-pools-grid">
-            {accountUsage.pools.map((pool) => {
-              const barColor = pool.remainingPct <= 20 ? '#dc2626' : pool.remainingPct <= 50 ? '#eab308' : '#22c55e'
-              return (
-                <div key={pool.name} className="pool-card">
+          {accountUsage.groups?.length > 0 ? (
+            <div className="account-pools-grid">
+              {accountUsage.groups.map((group) => (
+                <div key={group.name} className="pool-card">
                   <div className="pool-top">
-                    <span className="pool-name">{pool.name}</span>
-                    <span className="pool-pct" style={{ color: barColor }}>
-                      {pool.remainingPct}% left
-                    </span>
+                    <span className="pool-name">{group.name}</span>
                   </div>
-                  <div className="pool-track">
-                    <div
-                      className="pool-fill"
-                      style={{
-                        width: `${Math.max(2, Math.min(100, pool.remainingPct))}%`,
-                        background: barColor,
-                      }}
-                    />
+                  <div className="bucket-list">
+                    {group.buckets.map((bucket) => {
+                      const barColor = bucket.remainingPct <= 20 ? '#dc2626' : bucket.remainingPct <= 50 ? '#eab308' : '#22c55e'
+                      const fc = fmtForecast(bucket.forecast)
+                      return (
+                        <div key={bucket.bucketId} className="bucket-row">
+                          <div className="bucket-head">
+                            <span className="bucket-label">{bucket.label}</span>
+                            <span className="pool-pct" style={{ color: barColor }}>
+                              {bucket.remainingPct}% left
+                            </span>
+                          </div>
+                          <div className="pool-track">
+                            <div
+                              className="pool-fill"
+                              style={{
+                                width: `${Math.max(2, Math.min(100, bucket.remainingPct))}%`,
+                                background: barColor,
+                              }}
+                            />
+                          </div>
+                          <div className="bucket-meta">
+                            <span className="subtitle">
+                              {bucket.resetTime ? fmtResetIn(bucket.resetTime) : 'Not started'}
+                            </span>
+                            {fc && <span className={`forecast-pill ${fc.cls}`}>{fc.text}</span>}
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
-                  {pool.resetTime && (
-                    <div className="subtitle" style={{ marginTop: 4 }}>
-                      {fmtResetIn(pool.resetTime)}
-                    </div>
-                  )}
                 </div>
-              )
-            })}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="account-pools-grid">
+              {accountUsage.pools.map((pool) => {
+                const barColor = pool.remainingPct <= 20 ? '#dc2626' : pool.remainingPct <= 50 ? '#eab308' : '#22c55e'
+                return (
+                  <div key={pool.name} className="pool-card">
+                    <div className="pool-top">
+                      <span className="pool-name">{pool.name}</span>
+                      <span className="pool-pct" style={{ color: barColor }}>
+                        {pool.remainingPct}% left
+                      </span>
+                    </div>
+                    <div className="pool-track">
+                      <div
+                        className="pool-fill"
+                        style={{
+                          width: `${Math.max(2, Math.min(100, pool.remainingPct))}%`,
+                          background: barColor,
+                        }}
+                      />
+                    </div>
+                    {pool.resetTime && (
+                      <div className="subtitle" style={{ marginTop: 4 }}>
+                        {fmtResetIn(pool.resetTime)}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
 

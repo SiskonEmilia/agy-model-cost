@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inferProvider, scanTranscriptFile } from '../lib/scanner.mjs'
 import { LiveCoordinator } from '../lib/live.mjs'
-import { summarizeQuotaPools } from '../lib/quota.mjs'
+import { forecastBucketQuota, normalizeQuotaSummary, summarizeQuotaPools } from '../lib/quota.mjs'
 import { CostStore } from '../lib/store.mjs'
 
 test('LiveCoordinator debounces rapid triggers and wakes long-poll waiters', async () => {
@@ -38,6 +38,75 @@ test('summarizeQuotaPools groups Gemini and Claude/GPT quota pools', () => {
   assert.equal(pools[0].remainingPct, 82.3)
   assert.equal(pools[1].name, 'Claude & GPT')
   assert.equal(pools[1].remainingPct, 95)
+})
+
+test('normalizeQuotaSummary and forecastBucketQuota compute 5h/weekly forecasts', () => {
+  const now = Date.parse('2026-11-30T15:30:00Z')
+  const groups = normalizeQuotaSummary({
+    response: {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          buckets: [
+            {
+              bucketId: 'gemini-weekly',
+              window: 'weekly',
+              remainingFraction: 0.85,
+              resetTime: '2026-12-07T05:30:00Z', // 158h left -> 10h elapsed, 15% used -> 1.5%/h -> ~56.7h ETA < 158h
+            },
+            {
+              bucketId: 'gemini-5h',
+              window: '5h',
+              remainingFraction: 0.9,
+              resetTime: '2026-11-30T18:30:00Z', // 3h left -> 2h elapsed, 10% used -> 5%/h -> 15% used in 3h -> 75% left
+            },
+          ],
+        },
+        {
+          displayName: 'Claude and GPT models',
+          buckets: [
+            { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1 },
+            { bucketId: '3p-5h', window: '5h', remainingFraction: 0 },
+          ],
+        },
+      ],
+    },
+  }, now)
+
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].name, 'Gemini Models')
+  assert.equal(groups[0].buckets[0].window, '5h')
+  assert.equal(groups[0].buckets[0].forecast.status, 'ok')
+  assert.equal(groups[0].buckets[0].forecast.sufficient, true)
+  assert.equal(groups[0].buckets[0].forecast.projectedRemainingAtResetPct, 75)
+
+  assert.equal(groups[0].buckets[1].window, 'weekly')
+  assert.equal(groups[0].buckets[1].forecast.status, 'at_risk')
+  assert.equal(groups[0].buckets[1].forecast.sufficient, false)
+  assert.ok(groups[0].buckets[1].forecast.etaMs < 158 * 3_600_000)
+
+  assert.equal(groups[1].name, 'Claude & GPT')
+  assert.equal(groups[1].buckets[0].forecast.status, 'exhausted')
+  assert.equal(groups[1].buckets[1].forecast.status, 'idle')
+
+  const tight = forecastBucketQuota({
+    window: '5h',
+    remainingFraction: 0.55,
+    resetTime: '2026-11-30T18:00:00Z', // 2.5h left, 2.5h elapsed -> 45% used -> 10% left at reset
+  }, now)
+  assert.equal(tight.status, 'tight')
+  assert.equal(tight.sufficient, true)
+  assert.equal(tight.projectedRemainingAtResetPct, 10)
+
+  // Weekly < 1 day elapsed is treated as 1 full day: 10% used in 10h -> 10%/day -> ~24.2% left at reset
+  const weeklyFirstDay = forecastBucketQuota({
+    window: 'weekly',
+    remainingFraction: 0.9,
+    resetTime: '2026-12-07T05:30:00Z', // 158h (~6.583d) left, 10h elapsed (< 1d -> 1d)
+  }, now)
+  assert.equal(weeklyFirstDay.status, 'ok')
+  assert.equal(weeklyFirstDay.sufficient, true)
+  assert.ok(weeklyFirstDay.projectedRemainingAtResetPct > 20)
 })
 
 test('inferProvider maps Antigravity model prefixes', () => {
