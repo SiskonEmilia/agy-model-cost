@@ -90,6 +90,9 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     assert.equal(session.seriesMode, 'hourly')
     assert.equal(session.series.length, 24)
     assert.ok(session.series.some(b => b.cost > 0 && b.inputTokens > 0))
+    assert.equal(session.context.currentTokens, 1_100_000)
+    assert.equal(session.context.maxTokens, 1_048_576)
+    assert.ok(session.context.pct > 100)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

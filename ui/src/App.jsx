@@ -474,6 +474,34 @@ export default function App() {
                   <div className="kpi-value">{session.totals.calls}</div>
                   <div className="kpi-sub">{session.totals.unpricedCalls} unpriced</div>
                 </div>
+                <div className="card">
+                  <div className="kpi-label">Context Window</div>
+                  <div className="kpi-value">
+                    {session.context
+                      ? (session.context.pct !== null
+                          ? `${session.context.pct.toFixed(1)}%`
+                          : fmtTok(session.context.currentTokens))
+                      : '-'}
+                  </div>
+                  <div className="kpi-sub">
+                    {session.context
+                      ? (session.context.maxTokens
+                          ? `${fmtTok(session.context.currentTokens)} / ${fmtTok(session.context.maxTokens)}`
+                          : `${fmtTok(session.context.currentTokens)} (max unknown)`)
+                      : 'No turns yet'}
+                  </div>
+                  {session.context?.pct !== null && session.context?.pct !== undefined && (
+                    <div className="ctx-track">
+                      <div
+                        className="ctx-fill"
+                        style={{
+                          width: `${Math.min(100, session.context.pct)}%`,
+                          background: session.context.pct >= 85 ? '#dc2626' : session.context.pct >= 60 ? '#eab308' : '#3b82f6',
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div style={{ marginBottom: 14 }}>
