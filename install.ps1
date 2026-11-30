@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Install or uninstall the agy-model-cost plugin in Antigravity (~/.gemini/config/plugins/agy-model-cost).
+  Build (if needed) and install or uninstall the agy-model-cost plugin in Antigravity (~/.gemini/config/plugins/agy-model-cost).
+  Note: Antigravity's Windows plugin scanner skips directory junctions/symlinks, so this script copies a real directory.
 #>
 param(
   [switch]$Uninstall
@@ -13,7 +14,12 @@ $Target = Join-Path $PluginsDir 'agy-model-cost'
 
 if ($Uninstall) {
   if (Test-Path $Target) {
-    Remove-Item -Path $Target -Force
+    $item = Get-Item $Target -Force
+    if ($item.LinkType -eq 'Junction') {
+      cmd /c rmdir "`"$Target`""
+    } else {
+      Remove-Item -Path $Target -Recurse -Force
+    }
     Write-Host "Removed $Target"
   } else {
     Write-Host "Not installed at $Target"
@@ -30,11 +36,13 @@ New-Item -ItemType Directory -Force -Path $PluginsDir | Out-Null
 if (Test-Path $Target) {
   $item = Get-Item $Target -Force
   if ($item.LinkType -eq 'Junction') {
-    Write-Host "Junction already exists: $Target -> $($item.Target)"
-    exit 0
+    cmd /c rmdir "`"$Target`""
   }
-  throw "Target already exists and is not a junction: $Target"
 }
 
-New-Item -ItemType Junction -Path $Target -Target $PluginRoot | Out-Null
+robocopy $PluginRoot $Target /E /MIR /XD .git ui test tmp /NFL /NDL /NJH /NJS | Out-Null
+if ($LASTEXITCODE -ge 8) {
+  throw "robocopy failed with exit code $LASTEXITCODE"
+}
+$global:LASTEXITCODE = 0
 Write-Host "Installed agy-model-cost -> $Target"
