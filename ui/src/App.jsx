@@ -1,0 +1,577 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  App as McpApp,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps'
+
+const mcpApp = new McpApp({ name: 'agy-model-cost', version: '0.1.0' }, {})
+
+function fmtUsd(n) {
+  if (!Number.isFinite(n) || n === 0) return '$0.00'
+  if (n < 0.001) return `$${n.toFixed(5)}`
+  if (n < 0.01) return `$${n.toFixed(4)}`
+  return `$${n.toFixed(2)}`
+}
+
+function fmtTok(n) {
+  if (!Number.isFinite(n) || n === 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(Math.round(n))
+}
+
+function fmtRate(n) {
+  if (!Number.isFinite(n) || n === 0) return '-'
+  return `$${n.toFixed(2)}`
+}
+
+export default function App() {
+  const [tab, setTab] = useState('global')
+  const [range, setRange] = useState('all')
+  const [groupBy, setGroupBy] = useState('model')
+  const [chartMetric, setChartMetric] = useState('cost')
+  const [excludedProviders, setExcludedProviders] = useState([])
+  const [report, setReport] = useState(null)
+  const [session, setSession] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshingMap, setRefreshingMap] = useState(false)
+  const [hoveredBar, setHoveredBar] = useState(null)
+  const [editingRoute, setEditingRoute] = useState(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchResults, setSearchResults] = useState([])
+  const [error, setError] = useState(null)
+
+  const callServer = useCallback(async (name, args = {}) => {
+    const res = await mcpApp.callServerTool({ name, arguments: args })
+    return res?.structuredContent || {}
+  }, [])
+
+  const loadReport = useCallback(async (nextRange = range, nextGroup = groupBy, nextExcluded = excludedProviders) => {
+    setLoading(true)
+    try {
+      const data = await callServer('app_get_report', {
+        range: nextRange,
+        groupBy: nextGroup,
+        excludedProviders: nextExcluded,
+      })
+      if (data.report) setReport(data.report)
+      setError(null)
+    } catch (err) {
+      setError(err?.message || 'Failed to load report')
+    } finally {
+      setLoading(false)
+    }
+  }, [callServer, range, groupBy, excludedProviders])
+
+  const loadSession = useCallback(async (conversationId) => {
+    try {
+      const data = await callServer('app_get_session', conversationId ? { conversationId } : {})
+      if (data.session) setSession(data.session)
+    } catch (err) {
+      setError(err?.message || 'Failed to load conversation')
+    }
+  }, [callServer])
+
+  useEffect(() => {
+    mcpApp.ontoolinput = () => {
+      setLoading(true)
+    }
+    mcpApp.ontoolresult = (result) => {
+      const sc = result?.structuredContent
+      if (sc?.view === 'session') setTab('session')
+      else if (sc?.view === 'global') setTab('global')
+      if (sc?.report) setReport(sc.report)
+      if (sc?.session) setSession(sc.session)
+      setLoading(false)
+    }
+    mcpApp.onhostcontextchanged = (ctx) => {
+      if (ctx?.theme) applyDocumentTheme(ctx.theme)
+      if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
+    }
+
+    mcpApp.connect().then(async () => {
+      const ctx = mcpApp.getHostContext()
+      if (ctx?.theme) applyDocumentTheme(ctx.theme)
+      if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
+      const [rData, sData] = await Promise.all([
+        callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
+        callServer('app_get_session', {}).catch(() => ({})),
+      ])
+      if (rData.report) setReport(rData.report)
+      if (sData.session) setSession(sData.session)
+      setLoading(false)
+    }).catch((err) => {
+      setError(err?.message || 'Failed to connect to host')
+      setLoading(false)
+    })
+  }, [callServer])
+
+  useEffect(() => {
+    if (!editingRoute) return
+    let cancelled = false
+    callServer('app_search_cost_map', { query: searchQuery, limit: 30 }).then((data) => {
+      if (!cancelled && data.items) setSearchResults(data.items)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [editingRoute, searchQuery, callServer])
+
+  const handleRangeChange = (next) => {
+    setRange(next)
+    loadReport(next, groupBy, excludedProviders)
+  }
+
+  const handleGroupChange = (next) => {
+    setGroupBy(next)
+    loadReport(range, next, excludedProviders)
+  }
+
+  const toggleProvider = (provider) => {
+    const next = excludedProviders.includes(provider)
+      ? excludedProviders.filter(p => p !== provider)
+      : [...excludedProviders, provider]
+    setExcludedProviders(next)
+    loadReport(range, groupBy, next)
+  }
+
+  const handleRefreshCostMap = async () => {
+    setRefreshingMap(true)
+    try {
+      await callServer('app_refresh_cost_map', {})
+      await Promise.all([loadReport(), loadSession(session?.conversation?.id)])
+    } catch (err) {
+      setError(err?.message || 'Failed to refresh LiteLLM cost map')
+    } finally {
+      setRefreshingMap(false)
+    }
+  }
+
+  const handleSelectMapping = async (route, key) => {
+    await callServer('app_set_mapping', {
+      provider: route.provider,
+      model: route.model,
+      key,
+    })
+    setEditingRoute(null)
+    setSearchQuery('')
+    await Promise.all([loadReport(), loadSession(session?.conversation?.id)])
+  }
+
+  const maxBarValue = useMemo(() => {
+    if (!report?.series?.length) return 1
+    let max = 0
+    for (const item of report.series) {
+      const val = chartMetric === 'cost'
+        ? (item.cost || 0)
+        : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
+      if (val > max) max = val
+    }
+    return max || 1
+  }, [report, chartMetric])
+
+  const totalTokens = report
+    ? report.totals.input + report.totals.cacheRead + report.totals.cacheWrite + report.totals.output
+    : 0
+  const cacheHitPct = totalTokens > 0 && report
+    ? ((report.totals.cacheRead / (report.totals.input + report.totals.cacheRead || 1)) * 100).toFixed(1)
+    : '0.0'
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div className="title-group">
+          <div>
+            <h1 className="title">Model Cost</h1>
+            <div className="subtitle">
+              {report ? `${report.scanned.total} conversations · ${report.costMap?.count || 0} LiteLLM models` : 'Scanning local logs...'}
+            </div>
+          </div>
+        </div>
+
+        <div className="tabs">
+          <button className={`tab ${tab === 'global' ? 'active' : ''}`} onClick={() => setTab('global')}>
+            Global
+          </button>
+          <button className={`tab ${tab === 'session' ? 'active' : ''}`} onClick={() => setTab('session')}>
+            Conversation
+          </button>
+          <button className={`tab ${tab === 'mappings' ? 'active' : ''}`} onClick={() => setTab('mappings')}>
+            Price Mapping
+            {report?.mappings?.some(m => m.status !== 'matched') ? ' •' : ''}
+          </button>
+        </div>
+
+        <div className="actions">
+          <button className="btn" onClick={handleRefreshCostMap} disabled={refreshingMap}>
+            {refreshingMap ? 'Updating...' : 'Update Cost Map'}
+          </button>
+          <button className="btn btn-primary" onClick={() => Promise.all([loadReport(), loadSession(session?.conversation?.id)])} disabled={loading}>
+            {loading ? 'Loading...' : 'Refresh'}
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="card" style={{ borderColor: '#dc2626', color: '#dc2626' }}>
+          {error}
+        </div>
+      )}
+
+      {tab === 'global' && report && (
+        <>
+          <div className="toolbar">
+            <div className="pill-group">
+              {[
+                ['all', 'All Time'],
+                ['today', 'Today'],
+                ['7d', '7 Days'],
+                ['30d', '30 Days'],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  className={`pill ${range === id ? 'active' : ''}`}
+                  onClick={() => handleRangeChange(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="pill-group">
+              <span className="subtitle">Group by:</span>
+              <select value={groupBy} onChange={(e) => handleGroupChange(e.target.value)}>
+                <option value="model">Model</option>
+                <option value="conversation">Conversation</option>
+                <option value="provider">Provider</option>
+                <option value="day">Day</option>
+                <option value="phase">Peak / Off-Peak</option>
+              </select>
+            </div>
+          </div>
+
+          {report.providers.length > 0 && (
+            <div className="pill-group">
+              <span className="subtitle">Sources:</span>
+              {report.providers.map((p) => (
+                <button
+                  key={p.provider}
+                  className={`pill ${p.excluded ? 'excluded' : ''}`}
+                  onClick={() => toggleProvider(p.provider)}
+                  title="Click to toggle provider in totals"
+                >
+                  {p.provider} ({fmtUsd(p.cost)})
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="kpi-grid">
+            <div className="card">
+              <div className="kpi-label">Total Spend</div>
+              <div className="kpi-value">{fmtUsd(report.totals.cost)}</div>
+              <div className="kpi-sub">
+                Peak {fmtUsd(report.totals.peakCost)} · Off-Peak {fmtUsd(report.totals.offPeakCost)}
+              </div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Total Tokens</div>
+              <div className="kpi-value">{fmtTok(totalTokens)}</div>
+              <div className="kpi-sub">Cache hit {cacheHitPct}%</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Model Calls</div>
+              <div className="kpi-value">{report.totals.calls}</div>
+              <div className="kpi-sub">{report.scanned.cached}/{report.scanned.total} cached logs</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Unpriced Calls</div>
+              <div className="kpi-value" style={{ color: report.totals.unpricedCalls > 0 ? '#dc2626' : 'inherit' }}>
+                {report.totals.unpricedCalls}
+              </div>
+              <div className="kpi-sub">
+                {report.totals.unpricedCalls > 0 ? 'Map in Price Mapping tab' : 'All models priced'}
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="section-header">
+              <h2 className="section-title">
+                {report.seriesMode === 'hourly' ? '24h Usage' : 'Daily Usage'}
+                {hoveredBar ? ` · ${hoveredBar.date || `${hoveredBar.hour}:00`}: ${fmtUsd(hoveredBar.cost)} (${fmtTok((hoveredBar.inputTokens || 0) + (hoveredBar.cacheReadTokens || 0) + (hoveredBar.outputTokens || 0))} tok)` : ''}
+              </h2>
+              <div className="pill-group">
+                <button className={`pill ${chartMetric === 'cost' ? 'active' : ''}`} onClick={() => setChartMetric('cost')}>Cost</button>
+                <button className={`pill ${chartMetric === 'tokens' ? 'active' : ''}`} onClick={() => setChartMetric('tokens')}>Tokens</button>
+              </div>
+            </div>
+
+            {report.series.length === 0 ? (
+              <div className="empty">No usage in selected range.</div>
+            ) : (
+              <>
+                <div className="chart-wrap">
+                  {report.series.map((item, idx) => {
+                    const total = chartMetric === 'cost'
+                      ? (item.cost || 0)
+                      : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
+                    const heightPct = total > 0 ? Math.max(4, (total / maxBarValue) * 100) : 0
+                    const offPeak = item.offpeakCost || 0
+                    const peak = item.peakCost || 0
+                    const flat = Math.max(0, (item.cost || 0) - offPeak - peak)
+                    const segs = chartMetric === 'cost'
+                      ? [
+                          { v: flat, color: '#3b82f6' },
+                          { v: offPeak, color: '#22c55e' },
+                          { v: peak, color: '#eab308' },
+                        ]
+                      : [
+                          { v: item.cacheReadTokens || 0, color: '#93c5fd' },
+                          { v: item.inputTokens || 0, color: '#3b82f6' },
+                          { v: item.outputTokens || 0, color: '#1d4ed8' },
+                        ]
+                    return (
+                      <div
+                        key={item.date || item.hour || idx}
+                        className="bar-col"
+                        onMouseEnter={() => setHoveredBar(item)}
+                        onMouseLeave={() => setHoveredBar(null)}
+                      >
+                        <div className="bar-stack" style={{ height: `${heightPct}%` }}>
+                          {segs.map((s, si) => s.v > 0 ? (
+                            <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color }} />
+                          ) : null)}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+                <div className="chart-legend">
+                  {chartMetric === 'cost' ? (
+                    <>
+                      <span className="legend-item"><span className="dot" style={{ background: '#3b82f6' }} />Standard</span>
+                      <span className="legend-item"><span className="dot" style={{ background: '#eab308' }} />Peak</span>
+                      <span className="legend-item"><span className="dot" style={{ background: '#22c55e' }} />Off-Peak</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="legend-item"><span className="dot" style={{ background: '#93c5fd' }} />Cache Read</span>
+                      <span className="legend-item"><span className="dot" style={{ background: '#3b82f6' }} />Input</span>
+                      <span className="legend-item"><span className="dot" style={{ background: '#1d4ed8' }} />Output</span>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="section-header">
+              <h2 className="section-title">Breakdown</h2>
+            </div>
+            {report.groups.length === 0 ? (
+              <div className="empty">No data</div>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th className="num">Cost</th>
+                    <th className="num">Share</th>
+                    <th className="num">Calls</th>
+                    <th className="num">Input</th>
+                    <th className="num">Cache Read</th>
+                    <th className="num">Output</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.groups.map((g) => {
+                    const share = report.totals.cost > 0 ? (g.cost / report.totals.cost) * 100 : 0
+                    return (
+                      <tr key={g.key}>
+                        <td>{g.label}</td>
+                        <td className="num">{fmtUsd(g.cost)}</td>
+                        <td className="num">
+                          <span className="bar-track"><span className="bar-fill" style={{ width: `${Math.min(100, share)}%` }} /></span>
+                        </td>
+                        <td className="num">{g.calls}</td>
+                        <td className="num">{fmtTok(g.input)}</td>
+                        <td className="num">{fmtTok(g.cacheRead)}</td>
+                        <td className="num">{fmtTok(g.output)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+
+      {tab === 'session' && (
+        <div className="card">
+          <div className="section-header">
+            <h2 className="section-title">Conversation Detail</h2>
+            {session?.conversations?.length > 0 && (
+              <select
+                value={session?.conversation?.id || ''}
+                onChange={(e) => loadSession(e.target.value)}
+              >
+                {session.conversations.map((c) => (
+                  <option key={c.id} value={c.id}>{c.title}</option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {!session?.found ? (
+            <div className="empty">No conversation logs found.</div>
+          ) : (
+            <>
+              <div className="kpi-grid" style={{ marginBottom: 14 }}>
+                <div className="card">
+                  <div className="kpi-label">Total (with Subagents)</div>
+                  <div className="kpi-value">{fmtUsd(session.totals.cost)}</div>
+                  <div className="kpi-sub">
+                    Self {fmtUsd(session.self.totals.cost)} · {session.subagents.length} subagents
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Calls</div>
+                  <div className="kpi-value">{session.totals.calls}</div>
+                  <div className="kpi-sub">{session.totals.unpricedCalls} unpriced</div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Input / Cache / Output</div>
+                  <div className="kpi-value" style={{ fontSize: 15 }}>
+                    {fmtTok(session.totals.input)} / {fmtTok(session.totals.cacheRead)} / {fmtTok(session.totals.output)}
+                  </div>
+                </div>
+              </div>
+
+              <table>
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Pricing</th>
+                    <th className="num">In / 1M</th>
+                    <th className="num">Cache / 1M</th>
+                    <th className="num">Out / 1M</th>
+                    <th className="num">Calls</th>
+                    <th className="num">Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {session.self.models.map((m) => (
+                    <tr key={m.model}>
+                      <td>{m.model}</td>
+                      <td>
+                        {m.resolvedKey ? (
+                          <span className={`badge ${m.phase === 'offpeak' ? 'badge-offpeak' : m.phase === 'peak' ? 'badge-peak' : 'badge-ok'}`}>
+                            {m.resolvedKey}
+                          </span>
+                        ) : (
+                          <span className="badge badge-err">Unpriced</span>
+                        )}
+                      </td>
+                      <td className="num">{m.rates ? fmtRate(m.rates.input) : '-'}</td>
+                      <td className="num">{m.rates ? fmtRate(m.rates.cacheRead) : '-'}</td>
+                      <td className="num">{m.rates ? fmtRate(m.rates.output) : '-'}</td>
+                      <td className="num">{m.calls}</td>
+                      <td className="num">{fmtUsd(m.cost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'mappings' && report && (
+        <div className="card">
+          <div className="section-header">
+            <h2 className="section-title">Model Price Mapping</h2>
+            <span className="subtitle">Map Antigravity model IDs to LiteLLM cost-map keys</span>
+          </div>
+          {report.mappings.length === 0 ? (
+            <div className="empty">No model calls recorded yet.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Provider / Model</th>
+                  <th>Status</th>
+                  <th>Resolved Key</th>
+                  <th className="num">Calls</th>
+                  <th className="num">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.mappings.map((m) => {
+                  const id = `${m.provider}/${m.model}`
+                  const isEditing = editingRoute && editingRoute.provider === m.provider && editingRoute.model === m.model
+                  return (
+                    <React.Fragment key={id}>
+                      <tr>
+                        <td><code>{id}</code></td>
+                        <td>
+                          <span className={`badge ${m.status === 'matched' ? 'badge-ok' : m.status === 'ambiguous' ? 'badge-warn' : 'badge-err'}`}>
+                            {m.status}
+                          </span>
+                        </td>
+                        <td>{m.resolvedKey ? <code>{m.resolvedKey}</code> : '-'}</td>
+                        <td className="num">{m.calls}</td>
+                        <td className="num">
+                          <button className="btn" onClick={() => { setEditingRoute(isEditing ? null : m); setSearchQuery(m.model) }}>
+                            {isEditing ? 'Close' : 'Map'}
+                          </button>
+                        </td>
+                      </tr>
+                      {isEditing && (
+                        <tr>
+                          <td colSpan={5}>
+                            <div className="picker-popover">
+                              <div className="toolbar">
+                                <input
+                                  type="text"
+                                  value={searchQuery}
+                                  onChange={(e) => setSearchQuery(e.target.value)}
+                                  placeholder="Search LiteLLM model key (e.g. gemini-2.5-pro, claude-sonnet-4)..."
+                                  style={{ flex: 1 }}
+                                />
+                                {m.source === 'rule' && (
+                                  <button className="btn" onClick={() => handleSelectMapping(m, null)}>
+                                    Clear Rule
+                                  </button>
+                                )}
+                              </div>
+                              <div className="picker-list">
+                                {searchResults.map((item) => (
+                                  <button
+                                    key={item.key}
+                                    className="picker-item"
+                                    onClick={() => handleSelectMapping(m, item.key)}
+                                  >
+                                    <span><code>{item.key}</code></span>
+                                    <span className="subtitle">
+                                      In {fmtRate(item.rates.input)} · Cache {fmtRate(item.rates.cacheRead)} · Out {fmtRate(item.rates.output)}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

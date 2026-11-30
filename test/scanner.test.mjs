@@ -1,0 +1,78 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { inferProvider, scanTranscriptFile } from '../lib/scanner.mjs'
+import { CostStore } from '../lib/store.mjs'
+
+test('inferProvider maps Antigravity model prefixes', () => {
+  assert.equal(inferProvider('gemini-2.5-pro'), 'gemini')
+  assert.equal(inferProvider('gemini-4-hydrogen-medium'), 'gemini')
+  assert.equal(inferProvider('claude-sonnet-4-5'), 'anthropic')
+  assert.equal(inferProvider('gpt-5'), 'openai')
+  assert.equal(inferProvider('deepseek-chat'), 'deepseek')
+})
+
+test('scanTranscriptFile parses billable steps and skips empty/invalid lines', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-cost-scan-'))
+  try {
+    const file = join(dir, 'transcript.jsonl')
+    await writeFile(file, [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }),
+      'not-json',
+      JSON.stringify({
+        step_index: 1,
+        model: 'gemini-2.5-pro',
+        created_at: '2026-11-30T05:00:00Z',
+        input_tokens: 1000,
+        cache_read_tokens: 500,
+        output_tokens: 200,
+      }),
+    ].join('\n'))
+    const rows = await scanTranscriptFile(file)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].provider, 'gemini')
+    assert.equal(rows[0].model, 'gemini-2.5-pro')
+    assert.equal(rows[0].usage.input, 1000)
+    assert.equal(rows[0].usage.cacheRead, 500)
+    assert.equal(rows[0].usage.output, 200)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CostStore aggregates report and supports custom mapping rules', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-cost-store-'))
+  try {
+    const agyHome = join(root, 'agy')
+    const dataDir = join(root, 'data')
+    const logDir = join(agyHome, 'brain', 'conv-1', '.system_generated', 'logs')
+    await mkdir(logDir, { recursive: true })
+    await writeFile(join(logDir, 'transcript.jsonl'), [
+      JSON.stringify({
+        step_index: 1,
+        model: 'gemini-4-hydrogen-medium',
+        created_at: '2026-11-30T05:00:00Z',
+        input_tokens: 1_000_000,
+        cache_read_tokens: 0,
+        output_tokens: 100_000,
+      }),
+    ].join('\n'))
+
+    const store = new CostStore({ dataDir, antigravityHome: agyHome })
+    await store.init()
+
+    const before = await store.getReport({ range: 'all', groupBy: 'model' })
+    assert.equal(before.scanned.total, 1)
+    assert.equal(before.totals.calls, 1)
+    assert.equal(before.totals.unpricedCalls, 1)
+
+    await store.setMapping({ provider: 'gemini', model: 'gemini-4-hydrogen-medium', key: 'gemini/gemini-2.5-pro' })
+    const after = await store.getReport({ range: 'all', groupBy: 'model' })
+    assert.equal(after.totals.unpricedCalls, 0)
+    assert.ok(after.totals.cost > 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -1,0 +1,13 @@
+{
+  "name": "agy-model-cost",
+  "displayName": "Model Cost",
+  "description": "Per-conversation and global model spend for Antigravity, priced with the LiteLLM Model Cost Map including peak/off-peak windows and subagent attribution.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "author": "SiskonEmilia",
+  "suggestedPrompts": [
+    "Open the Model Cost dashboard to see my total spend",
+    "How much has the current conversation spent so far?",
+    "Show unmapped models and configure custom pricing rules"
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "agy-model-cost",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Model cost tracking plugin and MCP App for Antigravity",
+  "scripts": {
+    "build:ui": "vite build --config ui/vite.config.mjs",
+    "build": "npm run build:ui",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "vite": "^6.0.0",
+    "vite-plugin-singlefile": "^2.0.3"
+  }
+}

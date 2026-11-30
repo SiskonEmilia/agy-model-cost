@@ -1,0 +1,18 @@
+# agy-model-cost
+
+Per-conversation and global model spend for **Antigravity**, priced with the [LiteLLM Model Cost Map](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) (including peak/off-peak windows and subagent attribution).
+
+## Features
+
+- **Global Cost Dashboard** (`open_model_cost`): Available from the left sidebar and side-pane `+` menu (`Model Cost`). Filter by time range (`All`, `Today`, `7 Days`, `30 Days`), group by `Model`, `Conversation`, `Provider`, `Day`, or `Peak / Off-Peak`, toggle provider sources, and inspect daily/hourly stacked charts.
+- **Conversation Cost Detail** (`get_conversation_cost`): Inspect any conversation's spend, subagent attribution, and per-1M-token rates.
+- **Price Mapping Editor**: Map internal or custom Antigravity model IDs (e.g. `gemini-4-hydrogen-medium`) to any LiteLLM cost-map entry, stored locally under `${PLUGIN_DATA}/rules.json`.
+- **Privacy**: Reads only `model`, token counts, and `created_at` from local `transcript.jsonl` files plus conversation titles/hierarchy from `conversation_summaries.db`. Never reads message content or uploads data.
+
+## Install
+
+```powershell
+powershell -NoProfile -File .\install.ps1
+```
+
+This builds `dist/index.html` (if needed) and links `<path-to>/agy-model-cost` into `~/.gemini/config/plugins/agy-model-cost` via a directory junction.
