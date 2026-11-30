@@ -191,6 +191,14 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     assert.equal(before.totals.unpricedCalls, 1)
 
     await store.setMapping({ provider: 'gemini', model: 'gemini-4-hydrogen-medium', key: 'gemini/gemini-2.5-pro' })
+    const tieredPriced = store.priceRow({
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen-tiered-high',
+      timeMs: Date.now(),
+      usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 100 },
+    })
+    assert.equal(tieredPriced.priced, true)
+    assert.ok(tieredPriced.cost > 0)
     const after = await store.getReport({ range: 'all', groupBy: 'model' })
     assert.equal(after.totals.unpricedCalls, 0)
     assert.ok(after.totals.cost > 0)
