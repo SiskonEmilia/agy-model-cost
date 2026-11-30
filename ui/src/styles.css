@@ -9,11 +9,17 @@
 body {
   margin: 0;
   padding: 0;
-  background: var(--color-background-primary, #ffffff);
+  background: var(--color-background-primary, transparent);
   color: var(--color-text-primary, #18181b);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   font-size: 13px;
   line-height: 1.45;
+}
+
+@media (prefers-color-scheme: dark) {
+  body {
+    color: var(--color-text-primary, #e4e4e7);
+  }
 }
 
 .app {
