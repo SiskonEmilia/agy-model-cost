@@ -139,7 +139,36 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     assert.equal(session.context.currentTokens, 1_100_000)
     assert.equal(session.context.maxTokens, 1_048_576)
     assert.ok(session.context.pct > 100)
+
+    // Without fallbackToLatest, missing or omitted conversationId returns placeholder state
+    const noFallback = await store.getConversationCost(undefined, { fallbackToLatest: false })
+    assert.equal(noFallback.found, false)
+    assert.equal(noFallback.requestedId, null)
+    assert.equal(noFallback.conversations.length, 1)
+    assert.equal(noFallback.conversations[0].id, 'conv-1')
+
+    const missingId = await store.getConversationCost('conv-unstarted', { fallbackToLatest: false })
+    assert.equal(missingId.found, false)
+    assert.equal(missingId.requestedId, 'conv-unstarted')
+    assert.equal(missingId.conversations.length, 1)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('LiveCoordinator tracks conversationIds updated since sinceVersion', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-cost-live-ids-'))
+  const live = new LiveCoordinator({ dataDir: dir, antigravityHome: dir, debounceMs: 30 })
+  await live.start()
+  try {
+    const startVer = live.version
+    const waitPromise = live.waitForUpdate(startVer, 2000)
+    live.trigger('conv-new-1')
+    const res = await waitPromise
+    assert.equal(res.changed, true)
+    assert.deepEqual(res.conversationIds, ['conv-new-1'])
+  } finally {
+    await live.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })

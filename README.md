@@ -11,8 +11,30 @@ Per-conversation and global model spend for **Antigravity**, priced with the [Li
 
 ## Install
 
+Requires **Node.js** (v18+ recommended).
+
+### Windows (PowerShell)
+
 ```powershell
 powershell -NoProfile -File .\install.ps1
 ```
 
-This builds `dist/index.html` (if needed) and links `<path-to>/agy-model-cost` into `~/.gemini/config/plugins/agy-model-cost` via a directory junction.
+To uninstall:
+
+```powershell
+powershell -NoProfile -File .\install.ps1 -Uninstall
+```
+
+### macOS / Linux
+
+```bash
+bash ./install.sh
+```
+
+To uninstall:
+
+```bash
+bash ./install.sh --uninstall
+```
+
+The installer installs npm dependencies (if needed), builds `dist/index.html` (if needed), and copies the plugin into `~/.gemini/config/plugins/agy-model-cost`. Restart or refresh Antigravity after installing.

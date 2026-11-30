@@ -15,7 +15,7 @@ body {
   padding: 0;
   min-height: 100%;
   background: transparent;
-  color: var(--color-text-primary, #18181b);
+  color: var(--color-text-primary, light-dark(#18181b, #f4f4f5));
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   font-size: 13px;
   line-height: 1.45;
@@ -83,15 +83,15 @@ body {
 }
 
 .tab.active {
-  background: var(--color-background-primary, #ffffff);
-  color: var(--color-text-primary, #18181b);
+  background: var(--color-background-primary, light-dark(#ffffff, #27272a));
+  color: var(--color-text-primary, light-dark(#18181b, #f4f4f5));
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .btn {
   border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.25));
   background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));
-  color: var(--color-text-primary, #18181b);
+  color: var(--color-text-primary, light-dark(#18181b, #f4f4f5));
   padding: 5px 10px;
   border-radius: 6px;
   font-size: 12px;
@@ -111,6 +111,12 @@ body {
   background: #2563eb;
   border-color: #2563eb;
   color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  opacity: 1;
 }
 
 .toolbar {
@@ -229,6 +235,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
@@ -236,6 +243,10 @@ body {
   font-size: 13px;
   font-weight: 600;
   margin: 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chart-wrap {
@@ -243,32 +254,94 @@ body {
   height: 150px;
   display: flex;
   align-items: flex-end;
-  gap: 4px;
   padding-top: 12px;
   border-bottom: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.2));
 }
 
 .bar-col {
-  flex: 1;
-  min-width: 6px;
+  flex: 1 1 0;
+  min-width: 0;
   height: 100%;
+  padding-top: 6px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  align-items: center;
+  border-radius: 3px;
   cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.bar-col.active {
+  background: rgba(128, 128, 128, 0.14);
 }
 
 .bar-stack {
-  width: 100%;
+  width: 70%;
+  min-width: 2px;
+  max-width: 64px;
+  min-height: 2px;
   display: flex;
   flex-direction: column-reverse;
   border-radius: 3px 3px 0 0;
+  background: rgba(128, 128, 128, 0.14);
   overflow: hidden;
   transition: opacity 0.15s;
 }
 
-.bar-col:hover .bar-stack {
-  opacity: 0.8;
+.bar-col.active .bar-stack {
+  opacity: 0.9;
+}
+
+.chart-tooltip {
+  position: absolute;
+  z-index: 10;
+  min-width: 156px;
+  max-width: 240px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--color-background-primary, light-dark(#ffffff, #1f1f23));
+  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.22));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  color: var(--color-text-primary, light-dark(#18181b, #f4f4f5));
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+}
+
+.chart-tooltip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.chart-tooltip-when {
+  color: var(--color-text-secondary, #a1a1aa);
+}
+
+.chart-tooltip-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chart-tooltip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-secondary, #a1a1aa);
+}
+
+.chart-tooltip-amount {
+  font-variant-numeric: tabular-nums;
 }
 
 .chart-legend {
@@ -459,8 +532,8 @@ td {
 
 select,
 input[type="text"] {
-  background: var(--color-background-primary, #ffffff);
-  color: var(--color-text-primary, #18181b);
+  background: var(--color-background-primary, light-dark(#ffffff, #1f1f23));
+  color: var(--color-text-primary, light-dark(#18181b, #f4f4f5));
   border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));
   border-radius: 6px;
   padding: 5px 8px;
@@ -472,7 +545,7 @@ input[type="text"] {
   padding: 10px;
   border-radius: 8px;
   border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.25));
-  background: var(--color-background-primary, #ffffff);
+  background: var(--color-background-primary, light-dark(#ffffff, #1f1f23));
 }
 
 .picker-list {

@@ -121,21 +121,27 @@ server.registerTool(
     },
     _meta: {
       ui: { resourceUri: APP_URI, visibility: ['app'] },
-      'com.google.antigravity/ui': {
-        entrypoints: [
-          { type: 'aux_pane', title: 'Session Cost' },
-        ],
-      },
     },
   },
   async (args = {}) => {
+    const requestedId = typeof args.conversationId === 'string' && args.conversationId.trim()
+      ? args.conversationId.trim()
+      : null
     const [session, accountUsage] = await Promise.all([
-      store.getConversationCost(args.conversationId),
+      store.getConversationCost(requestedId, { fallbackToLatest: !requestedId }),
       fetchAccountUsage(),
     ])
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { view: 'session', version: live.version, session, accountUsage },
+      structuredContent: {
+        view: 'session',
+        version: live.version,
+        session: {
+          ...session,
+          waitingForCurrent: Boolean(requestedId) && !session.found,
+        },
+        accountUsage,
+      },
     }
   },
 )
@@ -168,14 +174,21 @@ server.registerTool(
     description: 'App-only tool to fetch one conversation cost detail.',
     inputSchema: {
       conversationId: z.string().optional(),
+      allowFallback: z.boolean().optional(),
     },
     _meta: { ui: { visibility: ['app'] } },
   },
   async (args = {}) => {
-    const session = await store.getConversationCost(args.conversationId)
+    const allowFallback = args.allowFallback !== false
+    const session = await store.getConversationCost(args.conversationId, { fallbackToLatest: allowFallback })
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { session },
+      structuredContent: {
+        session: {
+          ...session,
+          waitingForCurrent: !allowFallback && !session.found,
+        },
+      },
     }
   },
 )
@@ -263,6 +276,7 @@ server.registerTool(
     inputSchema: {
       sinceVersion: z.number().optional(),
       conversationId: z.string().optional(),
+      waitingForCurrent: z.boolean().optional(),
       range: z.enum(['all', 'today', '7d', '30d']).optional(),
       groupBy: z.enum(['model', 'provider', 'conversation', 'day', 'phase']).optional(),
       excludedProviders: z.array(z.string()).optional(),
@@ -277,13 +291,28 @@ server.registerTool(
         structuredContent: { changed: false, version: waitResult.version },
       }
     }
+    const hasExplicitId = typeof args.conversationId === 'string' && args.conversationId.trim().length > 0
+    const waitingForCurrent = Boolean(args.waitingForCurrent)
+    let sessionPromise
+    if (hasExplicitId) {
+      sessionPromise = store.getConversationCost(args.conversationId, { fallbackToLatest: false })
+        .then((s) => ({ ...s, waitingForCurrent: !s.found }))
+    } else if (waitingForCurrent) {
+      const updatedIds = waitResult.conversationIds || []
+      const latestUpdatedId = updatedIds.length > 0 ? updatedIds[updatedIds.length - 1] : null
+      sessionPromise = store.getConversationCost(latestUpdatedId, { fallbackToLatest: false })
+        .then((s) => ({ ...s, waitingForCurrent: !s.found }))
+    } else {
+      sessionPromise = store.getConversationCost(undefined)
+    }
+
     const [report, session, accountUsage] = await Promise.all([
       store.getReport({
         range: args.range || 'all',
         groupBy: args.groupBy || 'model',
         excludedProviders: args.excludedProviders || [],
       }),
-      store.getConversationCost(args.conversationId),
+      sessionPromise,
       fetchAccountUsage(),
     ])
     return {

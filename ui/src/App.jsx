@@ -7,6 +7,47 @@ import {
 
 const mcpApp = new McpApp({ name: 'agy-model-cost', version: '0.1.0' }, {})
 
+function isSidecarMode() {
+  if (typeof window === 'undefined') return false
+  return (
+    Boolean(window.sidecar) ||
+    window.location.protocol === 'http:' ||
+    window.location.protocol === 'https:' ||
+    window.location.protocol === 'sidecar:'
+  )
+}
+
+function getHostConversationId() {
+  if (typeof window === 'undefined') return null
+  const fromBridge = window.sidecar?.conversationId
+  if (typeof fromBridge === 'string' && fromBridge.trim()) return fromBridge.trim()
+  const fromQuery = new URLSearchParams(window.location.search).get('conversationId')
+  if (typeof fromQuery === 'string' && fromQuery.trim()) return fromQuery.trim()
+  return null
+}
+
+async function sidecarRequest(path, { method = 'GET', query = null, body = null } = {}) {
+  let targetUrl = path
+  if (query) {
+    const params = new URLSearchParams()
+    for (const [k, v] of Object.entries(query)) {
+      if (v === undefined || v === null || v === '') continue
+      params.set(k, Array.isArray(v) ? v.join(',') : String(v))
+    }
+    const qs = params.toString()
+    if (qs) targetUrl = `${path}?${qs}`
+  }
+  const fetchFn = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch
+  const init = { method }
+  if (body !== null && method !== 'GET') {
+    init.headers = { 'Content-Type': 'application/json' }
+    init.body = JSON.stringify(body)
+  }
+  const res = await fetchFn(targetUrl, init)
+  if (!res.ok) throw new Error(`${path}: ${res.status}`)
+  return res.json()
+}
+
 function fmtUsd(n) {
   if (!Number.isFinite(n) || n === 0) return '$0.00'
   if (n < 0.001) return `$${n.toFixed(5)}`
@@ -114,7 +155,31 @@ function useMetricDeltas(scopeKey, metrics) {
 }
 
 function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
-  const [hoveredBar, setHoveredBar] = useState(null)
+  const [hover, setHover] = useState(null)
+  const chartRef = useRef(null)
+
+  const hoveredIdx = hover?.index ?? null
+  const hoveredBar = hoveredIdx !== null && series?.[hoveredIdx] ? series[hoveredIdx] : null
+
+  const trackPointer = useCallback((event) => {
+    const node = chartRef.current
+    const count = series?.length || 0
+    if (!node || count === 0) return
+    const rect = node.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const x = event.clientX - rect.left
+    const y = event.clientY - rect.top
+    const index = Math.min(count - 1, Math.max(0, Math.floor(x / (rect.width / count))))
+    const flipX = x > rect.width * 0.55
+    const flipY = y > rect.height * 0.5
+    setHover({
+      index,
+      left: x + (flipX ? -12 : 12),
+      top: y + (flipY ? -12 : 12),
+      flipX,
+      flipY,
+    })
+  }, [series])
 
   const maxBarValue = useMemo(() => {
     if (!series?.length) return 1
@@ -128,12 +193,61 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
     return max || 1
   }, [series, chartMetric])
 
+  const renderTooltip = () => {
+    if (!hover || !hoveredBar) return null
+    const when = seriesMode === 'hourly'
+      ? `${String(hoveredBar.hour).padStart(2, '0')}:00 – ${String((hoveredBar.hour + 1) % 24).padStart(2, '0')}:00`
+      : hoveredBar.date
+    const totalTokens = (hoveredBar.inputTokens || 0) + (hoveredBar.cacheReadTokens || 0) + (hoveredBar.cacheWriteTokens || 0) + (hoveredBar.outputTokens || 0)
+    const primaryValue = chartMetric === 'cost' ? fmtUsd(hoveredBar.cost) : `${fmtTok(totalTokens)} tok`
+    const offPeak = hoveredBar.offpeakCost || 0
+    const peak = hoveredBar.peakCost || 0
+    const flat = Math.max(0, (hoveredBar.cost || 0) - offPeak - peak)
+
+    const rows = []
+    if (chartMetric === 'cost') {
+      if (peak > 0) rows.push({ label: 'Peak', value: fmtUsd(peak), color: '#eab308' })
+      if (offPeak > 0) rows.push({ label: 'Off-Peak', value: fmtUsd(offPeak), color: '#22c55e' })
+      if (flat > 0) rows.push({ label: 'Standard', value: fmtUsd(flat), color: '#3b82f6' })
+    }
+    if ((hoveredBar.cacheReadTokens || 0) > 0) rows.push({ label: 'Cache Read', value: fmtTok(hoveredBar.cacheReadTokens), color: '#93c5fd' })
+    if ((hoveredBar.cacheWriteTokens || 0) > 0) rows.push({ label: 'Cache Write', value: fmtTok(hoveredBar.cacheWriteTokens), color: '#60a5fa' })
+    if ((hoveredBar.inputTokens || 0) > 0) rows.push({ label: 'Input', value: fmtTok(hoveredBar.inputTokens), color: '#3b82f6' })
+    if ((hoveredBar.outputTokens || 0) > 0) rows.push({ label: 'Output', value: fmtTok(hoveredBar.outputTokens), color: '#1d4ed8' })
+    if (chartMetric !== 'cost') rows.push({ label: 'Cost', value: fmtUsd(hoveredBar.cost) })
+    rows.push({ label: 'Calls', value: String(hoveredBar.requests || 0) })
+
+    return (
+      <div
+        className="chart-tooltip"
+        style={{
+          left: `${hover.left}px`,
+          top: `${hover.top}px`,
+          transform: `translate(${hover.flipX ? '-100%' : '0'}, ${hover.flipY ? '-100%' : '0'})`,
+        }}
+      >
+        <div className="chart-tooltip-head">
+          <span className="chart-tooltip-when">{when}</span>
+          <span className="chart-tooltip-val">{primaryValue}</span>
+        </div>
+        {rows.map((r) => (
+          <div key={r.label} className="chart-tooltip-row">
+            <span className="chart-tooltip-label">
+              {r.color && <span className="dot" style={{ background: r.color }} />}
+              {r.label}
+            </span>
+            <span className="chart-tooltip-amount">{r.value}</span>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
   return (
     <div className="card">
       <div className="section-header">
         <h2 className="section-title">
           {seriesMode === 'hourly' ? '24h Usage' : 'Daily Usage'}
-          {hoveredBar ? ` · ${hoveredBar.date || `${hoveredBar.hour}:00`}: ${fmtUsd(hoveredBar.cost)} (${fmtTok((hoveredBar.inputTokens || 0) + (hoveredBar.cacheReadTokens || 0) + (hoveredBar.outputTokens || 0))} tok)` : ''}
         </h2>
         <div className="pill-group">
           <button className={`pill ${chartMetric === 'cost' ? 'active' : ''}`} onClick={() => onMetricChange('cost')}>Cost</button>
@@ -145,7 +259,12 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
         <div className="empty">No usage in selected range.</div>
       ) : (
         <>
-          <div className="chart-wrap">
+          <div
+            ref={chartRef}
+            className="chart-wrap"
+            onPointerMove={trackPointer}
+            onPointerLeave={() => setHover(null)}
+          >
             {series.map((item, idx) => {
               const total = chartMetric === 'cost'
                 ? (item.cost || 0)
@@ -162,15 +281,14 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
                   ]
                 : [
                     { v: item.cacheReadTokens || 0, color: '#93c5fd' },
+                    { v: item.cacheWriteTokens || 0, color: '#60a5fa' },
                     { v: item.inputTokens || 0, color: '#3b82f6' },
                     { v: item.outputTokens || 0, color: '#1d4ed8' },
                   ]
               return (
                 <div
                   key={item.date ?? item.hour ?? idx}
-                  className="bar-col"
-                  onMouseEnter={() => setHoveredBar(item)}
-                  onMouseLeave={() => setHoveredBar(null)}
+                  className={`bar-col ${hoveredIdx === idx ? 'active' : ''}`}
                 >
                   <div className="bar-stack" style={{ height: `${heightPct}%` }}>
                     {segs.map((s, si) => s.v > 0 ? (
@@ -180,6 +298,7 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
                 </div>
               )
             })}
+            {renderTooltip()}
           </div>
           <div className="chart-axis">
             <span>{seriesMode === 'hourly' ? '00:00' : series[0]?.date}</span>
@@ -210,13 +329,19 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
 }
 
 export default function App() {
-  const [tab, setTab] = useState('global')
+  const sidecarMode = useMemo(() => isSidecarMode(), [])
+  const [tab, setTab] = useState(sidecarMode ? 'session' : 'global')
   const [range, setRange] = useState('all')
   const [groupBy, setGroupBy] = useState('model')
   const [chartMetric, setChartMetric] = useState('cost')
   const [excludedProviders, setExcludedProviders] = useState([])
   const [report, setReport] = useState(null)
   const [session, setSession] = useState(null)
+  const [sessionTarget, setSessionTarget] = useState({
+    conversationId: null,
+    waitingForCurrent: false,
+    manual: false,
+  })
   const [accountUsage, setAccountUsage] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [loading, setLoading] = useState(true)
@@ -225,13 +350,39 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [error, setError] = useState(null)
+  const [connected, setConnected] = useState(false)
   const versionRef = useRef(0)
   const connectedRef = useRef(false)
+  const hasToolResultRef = useRef(false)
+  const selectionSeqRef = useRef(0)
+  const hostConvRef = useRef(getHostConversationId())
+  const sessionTargetRef = useRef(sessionTarget)
+  sessionTargetRef.current = sessionTarget
 
   const callServer = useCallback(async (name, args = {}) => {
+    if (sidecarMode) {
+      switch (name) {
+        case 'app_get_report':
+          return sidecarRequest('/api/report', { query: args })
+        case 'app_get_session':
+          return sidecarRequest('/api/session', { query: args })
+        case 'app_wait_update':
+          return sidecarRequest('/api/wait-update', { query: args })
+        case 'app_get_account_usage':
+          return sidecarRequest('/api/account-usage')
+        case 'app_search_cost_map':
+          return sidecarRequest('/api/cost-map/search', { query: args })
+        case 'app_refresh_cost_map':
+          return sidecarRequest('/api/cost-map/refresh', { method: 'POST' })
+        case 'app_set_mapping':
+          return sidecarRequest('/api/mapping', { method: 'POST', body: args })
+        default:
+          throw new Error(`Unknown sidecar action: ${name}`)
+      }
+    }
     const res = await mcpApp.callServerTool({ name, arguments: args })
     return res?.structuredContent || {}
-  }, [])
+  }, [sidecarMode])
 
   const loadReport = useCallback(async (nextRange = range, nextGroup = groupBy, nextExcluded = excludedProviders) => {
     setLoading(true)
@@ -250,14 +401,56 @@ export default function App() {
     }
   }, [callServer, range, groupBy, excludedProviders])
 
-  const loadSession = useCallback(async (conversationId) => {
+  const applyHostSession = useCallback((nextSession) => {
+    if (!nextSession) return
+    selectionSeqRef.current += 1
+    setSession(nextSession)
+    if (nextSession.found) {
+      setSessionTarget({
+        conversationId: nextSession.conversation?.id || null,
+        waitingForCurrent: false,
+        manual: false,
+      })
+    } else {
+      setSessionTarget({
+        conversationId: nextSession.requestedId || null,
+        waitingForCurrent: Boolean(nextSession.waitingForCurrent ?? true),
+        manual: false,
+      })
+    }
+  }, [])
+
+  const loadSession = useCallback(async (conversationId, { allowFallback = true, seq = selectionSeqRef.current } = {}) => {
     try {
-      const data = await callServer('app_get_session', conversationId ? { conversationId } : {})
+      const args = { allowFallback }
+      if (conversationId) args.conversationId = conversationId
+      const data = await callServer('app_get_session', args)
+      if (selectionSeqRef.current !== seq) return
       if (data.session) setSession(data.session)
     } catch (err) {
       setError(err?.message || 'Failed to load conversation')
     }
   }, [callServer])
+
+  const reloadCurrentSession = useCallback(() => {
+    const target = sessionTargetRef.current
+    return loadSession(target.conversationId || undefined, {
+      allowFallback: !target.conversationId && !target.waitingForCurrent && !target.manual,
+      seq: selectionSeqRef.current,
+    })
+  }, [loadSession])
+
+  const handleSelectSession = useCallback((conversationId) => {
+    if (!conversationId) return
+    selectionSeqRef.current += 1
+    const seq = selectionSeqRef.current
+    setSessionTarget({
+      conversationId,
+      waitingForCurrent: false,
+      manual: true,
+    })
+    loadSession(conversationId, { allowFallback: false, seq })
+  }, [loadSession])
 
   const loadAccountUsage = useCallback(async () => {
     try {
@@ -269,15 +462,65 @@ export default function App() {
   }, [callServer])
 
   useEffect(() => {
+    if (sidecarMode) {
+      let cancelled = false
+      const initialConv = getHostConversationId()
+      hostConvRef.current = initialConv
+      sidecarRequest('/api/init', {
+        query: {
+          conversationId: initialConv || '',
+          range: 'all',
+          groupBy: 'model',
+        },
+      }).then((data) => {
+        if (cancelled) return
+        connectedRef.current = true
+        setConnected(true)
+        if (typeof data.version === 'number') versionRef.current = data.version
+        if (data.report) setReport(data.report)
+        if (data.session) applyHostSession(data.session)
+        if (data.accountUsage) setAccountUsage(data.accountUsage)
+        setLoading(false)
+      }).catch((err) => {
+        if (cancelled) return
+        setError(err?.message || 'Failed to connect to sidecar')
+        setLoading(false)
+      })
+
+      const syncHostConversation = () => {
+        const nextConv = getHostConversationId()
+        if (nextConv === hostConvRef.current) return
+        hostConvRef.current = nextConv
+        selectionSeqRef.current += 1
+        const seq = selectionSeqRef.current
+        setSessionTarget({
+          conversationId: nextConv,
+          waitingForCurrent: true,
+          manual: false,
+        })
+        loadSession(nextConv || undefined, { allowFallback: false, seq })
+      }
+      const timer = setInterval(syncHostConversation, 1000)
+      window.addEventListener('focus', syncHostConversation)
+      document.addEventListener('visibilitychange', syncHostConversation)
+      return () => {
+        cancelled = true
+        clearInterval(timer)
+        window.removeEventListener('focus', syncHostConversation)
+        document.removeEventListener('visibilitychange', syncHostConversation)
+      }
+    }
+
     mcpApp.ontoolinput = () => {
       setLoading(true)
     }
     mcpApp.ontoolresult = (result) => {
       const sc = result?.structuredContent
+      hasToolResultRef.current = true
       if (sc?.view === 'session') setTab('session')
       else if (sc?.view === 'global') setTab('global')
       if (sc?.report) setReport(sc.report)
-      if (sc?.session) setSession(sc.session)
+      if (sc?.session) applyHostSession(sc.session)
       if (sc?.accountUsage) setAccountUsage(sc.accountUsage)
       if (typeof sc?.version === 'number') versionRef.current = sc.version
       setLoading(false)
@@ -289,28 +532,31 @@ export default function App() {
 
     mcpApp.connect().then(async () => {
       connectedRef.current = true
+      setConnected(true)
       const ctx = mcpApp.getHostContext()
       if (ctx?.theme) applyDocumentTheme(ctx.theme)
       if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
-      const data = await callServer('app_wait_update', {
-        sinceVersion: 0,
-        range: 'all',
-        groupBy: 'model',
-        excludedProviders: [],
-      }).catch(() => ({}))
-      if (typeof data.version === 'number') versionRef.current = data.version
-      if (data.report) setReport(data.report)
-      if (data.session) setSession(data.session)
-      if (data.accountUsage) setAccountUsage(data.accountUsage)
+      if (hasToolResultRef.current) {
+        setLoading(false)
+        return
+      }
+      // Load report & session immediately without blocking on fetchAccountUsage()
+      loadAccountUsage()
+      const [reportRes, sessionRes] = await Promise.all([
+        callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
+        callServer('app_get_session', {}).catch(() => ({})),
+      ])
+      if (reportRes.report) setReport(reportRes.report)
+      if (sessionRes.session && !hasToolResultRef.current) applyHostSession(sessionRes.session)
       setLoading(false)
     }).catch((err) => {
       setError(err?.message || 'Failed to connect to host')
       setLoading(false)
     })
-  }, [callServer])
+  }, [sidecarMode, callServer, loadAccountUsage, applyHostSession, loadSession])
 
   useEffect(() => {
-    if (!autoRefresh) return
+    if (!autoRefresh || !connected) return
     let cancelled = false
     let waiting = false
 
@@ -319,9 +565,12 @@ export default function App() {
       waiting = true
       try {
         while (!cancelled && connectedRef.current && document.visibilityState === 'visible') {
+          const seq = selectionSeqRef.current
+          const target = sessionTargetRef.current
           const data = await callServer('app_wait_update', {
             sinceVersion: versionRef.current,
-            conversationId: session?.conversation?.id,
+            conversationId: target.conversationId || undefined,
+            waitingForCurrent: target.waitingForCurrent && !target.manual,
             range,
             groupBy,
             excludedProviders,
@@ -330,8 +579,23 @@ export default function App() {
           if (typeof data.version === 'number') versionRef.current = data.version
           if (data.changed) {
             if (data.report) setReport(data.report)
-            if (data.session) setSession(data.session)
             if (data.accountUsage) setAccountUsage(data.accountUsage)
+            if (data.session && selectionSeqRef.current === seq) {
+              if (target.manual) {
+                if (data.session.found && data.session.conversation?.id === target.conversationId) {
+                  setSession(data.session)
+                }
+              } else {
+                setSession(data.session)
+                if (data.session.found && data.session.conversation?.id) {
+                  setSessionTarget({
+                    conversationId: data.session.conversation.id,
+                    waitingForCurrent: false,
+                    manual: false,
+                  })
+                }
+              }
+            }
           }
         }
       } catch {
@@ -351,7 +615,17 @@ export default function App() {
       cancelled = true
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [autoRefresh, callServer, session?.conversation?.id, range, groupBy, excludedProviders])
+  }, [
+    autoRefresh,
+    connected,
+    callServer,
+    sessionTarget.conversationId,
+    sessionTarget.waitingForCurrent,
+    sessionTarget.manual,
+    range,
+    groupBy,
+    excludedProviders,
+  ])
 
   useEffect(() => {
     if (!editingRoute) return
@@ -384,7 +658,7 @@ export default function App() {
     setRefreshingMap(true)
     try {
       await callServer('app_refresh_cost_map', {})
-      await Promise.all([loadReport(), loadSession(session?.conversation?.id)])
+      await Promise.all([loadReport(), reloadCurrentSession()])
     } catch (err) {
       setError(err?.message || 'Failed to refresh LiteLLM cost map')
     } finally {
@@ -400,7 +674,7 @@ export default function App() {
     })
     setEditingRoute(null)
     setSearchQuery('')
-    await Promise.all([loadReport(), loadSession(session?.conversation?.id)])
+    await Promise.all([loadReport(), reloadCurrentSession()])
   }
 
   const totalTokens = report
@@ -468,8 +742,15 @@ export default function App() {
           <button className="btn" onClick={handleRefreshCostMap} disabled={refreshingMap}>
             {refreshingMap ? 'Updating...' : 'Update Cost Map'}
           </button>
-          <button className="btn btn-primary" onClick={() => Promise.all([loadReport(), loadSession(session?.conversation?.id), loadAccountUsage()])} disabled={loading}>
-            {loading ? 'Loading...' : 'Refresh'}
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              if (loading) return
+              Promise.all([loadReport(), reloadCurrentSession(), loadAccountUsage()])
+            }}
+            aria-busy={loading}
+          >
+            Refresh
           </button>
         </div>
       </header>
@@ -674,12 +955,18 @@ export default function App() {
         <div className="card">
           <div className="section-header">
             <h2 className="section-title">Conversation Detail</h2>
-            {session?.conversations?.length > 0 && (
+            {(session?.conversations?.length > 0 || !session?.found) && (
               <select
-                value={session?.conversation?.id || ''}
-                onChange={(e) => loadSession(e.target.value)}
+                value={session?.found ? session.conversation.id : ''}
+                onChange={(e) => {
+                  const val = e.target.value
+                  if (val) handleSelectSession(val)
+                }}
               >
-                {session.conversations.map((c) => (
+                {!session?.found && (
+                  <option value="">New conversation (waiting…)</option>
+                )}
+                {(session?.conversations || []).map((c) => (
                   <option key={c.id} value={c.id}>{c.title}</option>
                 ))}
               </select>
@@ -687,7 +974,13 @@ export default function App() {
           </div>
 
           {!session?.found ? (
-            <div className="empty">No conversation logs found.</div>
+            <div className="empty">
+              {loading && !session
+                ? 'Loading conversation...'
+                : session?.waitingForCurrent || session?.requestedId
+                  ? 'Waiting for the current conversation to start. Usage will appear here automatically once a turn runs.'
+                  : 'No conversation logs found.'}
+            </div>
           ) : (
             <>
               <div className="kpi-grid" style={{ marginBottom: 14 }}>
