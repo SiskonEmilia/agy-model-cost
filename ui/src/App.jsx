@@ -130,39 +130,115 @@ function fmtForecast(forecast) {
 }
 
 /**
- * Track incremental positive deltas for a scoped metric object, accumulating
- * consecutive updates while an existing badge is still animating.
+ * Track incremental positive deltas and smoothly tween displayed numeric values
+ * from old to new for a scoped metric object.
  */
-function useMetricDeltas(scopeKey, metrics) {
+function useMetricDeltas(scopeKey, metrics, durationMs = 550) {
   const prevRef = useRef({ scopeKey: null, metrics: null })
+  const displayRef = useRef(null)
+  const rafRef = useRef(null)
   const timersRef = useRef(new Map())
   const [deltas, setDeltas] = useState({})
+  const [display, setDisplay] = useState(metrics)
 
   useEffect(() => {
     const timers = timersRef.current
     return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
       for (const t of timers.values()) clearTimeout(t)
       timers.clear()
     }
   }, [])
 
   useEffect(() => {
-    if (!metrics) return
+    if (!metrics) {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+      displayRef.current = null
+      setDisplay(null)
+      return
+    }
     if (prevRef.current.scopeKey !== scopeKey || !prevRef.current.metrics) {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
       for (const t of timersRef.current.values()) clearTimeout(t)
       timersRef.current.clear()
       prevRef.current = { scopeKey, metrics }
+      displayRef.current = metrics
+      setDisplay(metrics)
       setDeltas({})
       return
     }
     const prev = prevRef.current.metrics
     prevRef.current = { scopeKey, metrics }
 
+    const startValues = displayRef.current || prev
     const changedKeys = []
+    let hasNumericChange = false
     for (const key of Object.keys(metrics)) {
-      const diff = (metrics[key] ?? 0) - (prev[key] ?? 0)
-      if (diff > 1e-9) changedKeys.push([key, diff])
+      const targetVal = metrics[key]
+      const prevVal = prev[key]
+      if (typeof targetVal === 'number' && Number.isFinite(targetVal)) {
+        const diff = targetVal - (typeof prevVal === 'number' ? prevVal : 0)
+        if (diff > 1e-9) changedKeys.push([key, diff])
+        const startVal = typeof startValues[key] === 'number' ? startValues[key] : targetVal
+        if (Math.abs(targetVal - startVal) > 1e-9) hasNumericChange = true
+      }
     }
+
+    if (hasNumericChange) {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+      const reduceMotion =
+        typeof document !== 'undefined' &&
+        (document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+
+      if (reduceMotion) {
+        displayRef.current = metrics
+        setDisplay(metrics)
+      } else {
+        const startTime = performance.now()
+        const tick = (now) => {
+          const progress = Math.min(1, (now - startTime) / durationMs)
+          const eased = 1 - Math.pow(1 - progress, 3)
+          const frame = {}
+          for (const key of Object.keys(metrics)) {
+            const targetVal = metrics[key]
+            const startVal = startValues[key]
+            if (
+              typeof targetVal === 'number' &&
+              Number.isFinite(targetVal) &&
+              typeof startVal === 'number' &&
+              Number.isFinite(startVal)
+            ) {
+              frame[key] = startVal + (targetVal - startVal) * eased
+            } else {
+              frame[key] = targetVal
+            }
+          }
+          displayRef.current = frame
+          setDisplay(frame)
+          if (progress < 1) {
+            rafRef.current = requestAnimationFrame(tick)
+          } else {
+            rafRef.current = null
+            displayRef.current = metrics
+            setDisplay(metrics)
+          }
+        }
+        rafRef.current = requestAnimationFrame(tick)
+      }
+    } else {
+      displayRef.current = metrics
+      setDisplay(metrics)
+    }
+
     if (changedKeys.length === 0) return
 
     setDeltas((curr) => {
@@ -191,9 +267,232 @@ function useMetricDeltas(scopeKey, metrics) {
       }, 1800)
       timersRef.current.set(key, timer)
     }
-  }, [scopeKey, metrics])
+  }, [scopeKey, metrics, durationMs])
 
-  return deltas
+  return { deltas, display: display || metrics }
+}
+
+function CustomSelect({
+  value,
+  options,
+  onChange,
+  placeholder = 'Select…',
+  align = 'left',
+  searchable = false,
+  searchPlaceholder = 'Filter…',
+  maxWidth,
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const rootRef = useRef(null)
+  const triggerRef = useRef(null)
+  const searchRef = useRef(null)
+  const optionRefs = useRef([])
+
+  const selectedOption = useMemo(
+    () => options.find((opt) => opt.value === value) || null,
+    [options, value],
+  )
+
+  const filteredOptions = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return options
+    return options.filter((opt) => String(opt.label).toLowerCase().includes(q))
+  }, [options, query])
+
+  useEffect(() => {
+    if (!open) return undefined
+    const handlePointerDown = (e) => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) {
+        setOpen(false)
+      }
+    }
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('')
+      setActiveIndex(-1)
+      return
+    }
+    const idx = filteredOptions.findIndex((opt) => opt.value === value)
+    setActiveIndex(idx >= 0 ? idx : filteredOptions.length > 0 ? 0 : -1)
+
+    const raf = requestAnimationFrame(() => {
+      if (searchable) {
+        searchRef.current?.focus()
+      }
+      if (idx >= 0) {
+        optionRefs.current[idx]?.scrollIntoView({ block: 'nearest' })
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    if (activeIndex >= filteredOptions.length) {
+      setActiveIndex(filteredOptions.length > 0 ? 0 : -1)
+    }
+  }, [filteredOptions.length, activeIndex, open])
+
+  const selectOption = useCallback(
+    (opt) => {
+      if (!opt) return
+      setOpen(false)
+      if (opt.value !== value) {
+        onChange(opt.value)
+      }
+      triggerRef.current?.focus()
+    },
+    [onChange, value],
+  )
+
+  const handleKeyNav = (e) => {
+    if (!open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        setOpen(true)
+      }
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (filteredOptions.length === 0) return
+      const next = (activeIndex + 1) % filteredOptions.length
+      setActiveIndex(next)
+      optionRefs.current[next]?.scrollIntoView({ block: 'nearest' })
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (filteredOptions.length === 0) return
+      const next = (activeIndex - 1 + filteredOptions.length) % filteredOptions.length
+      setActiveIndex(next)
+      optionRefs.current[next]?.scrollIntoView({ block: 'nearest' })
+    } else if (e.key === 'Enter') {
+      if (activeIndex >= 0 && filteredOptions[activeIndex]) {
+        e.preventDefault()
+        selectOption(filteredOptions[activeIndex])
+      }
+    }
+  }
+
+  return (
+    <div
+      ref={rootRef}
+      className="custom-select"
+      style={maxWidth ? { maxWidth } : undefined}
+      onKeyDown={handleKeyNav}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className="custom-select-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        title={selectedOption ? selectedOption.label : placeholder}
+      >
+        <span className="custom-select-label">
+          {selectedOption ? selectedOption.label : placeholder}
+        </span>
+        <svg
+          className={`custom-select-chevron ${open ? 'open' : ''}`}
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M2.5 4.5L6 8L9.5 4.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          className={`custom-select-menu ${align === 'right' ? 'align-right' : ''}`}
+          role="listbox"
+        >
+          {searchable && options.length >= 6 && (
+            <div className="custom-select-search">
+              <input
+                ref={searchRef}
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value)
+                  setActiveIndex(0)
+                }}
+                placeholder={searchPlaceholder}
+              />
+            </div>
+          )}
+          <div className="custom-select-list">
+            {filteredOptions.length === 0 ? (
+              <div className="custom-select-empty">No matching items</div>
+            ) : (
+              filteredOptions.map((opt, idx) => {
+                const isSelected = opt.value === value
+                const isActive = idx === activeIndex
+                return (
+                  <button
+                    key={opt.value}
+                    ref={(el) => { optionRefs.current[idx] = el }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`custom-select-option ${isSelected ? 'selected' : ''} ${isActive ? 'active' : ''}`}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => selectOption(opt)}
+                    title={opt.label}
+                  >
+                    <span className="custom-select-option-text">{opt.label}</span>
+                    {isSelected && (
+                      <svg
+                        className="custom-select-check"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 12 12"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M2.5 6.2L4.8 8.5L9.5 3.5"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
@@ -738,15 +1037,20 @@ export default function App() {
     if (!session?.found) return null
     return {
       cost: session.totals.cost,
+      selfCost: session.self.totals.cost,
       tokens: session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output,
+      input: session.totals.input,
+      cacheRead: session.totals.cacheRead,
+      output: session.totals.output,
       calls: session.totals.calls,
       turns: session.totals.turns || 0,
       context: session.context?.currentTokens || 0,
+      contextPct: session.context?.pct ?? null,
     }
   }, [session])
 
-  const globalDeltas = useMetricDeltas(`global:${range}:${excludedProviders.join(',')}`, globalMetrics)
-  const sessionDeltas = useMetricDeltas(`session:${session?.conversation?.id || ''}`, sessionMetrics)
+  const { deltas: globalDeltas, display: globalDisplay } = useMetricDeltas(`global:${range}:${excludedProviders.join(',')}`, globalMetrics)
+  const { deltas: sessionDeltas, display: sessionDisplay } = useMetricDeltas(`session:${session?.conversation?.id || ''}`, sessionMetrics)
 
   return (
     <div className="app">
@@ -916,13 +1220,17 @@ export default function App() {
 
             <div className="pill-group">
               <span className="subtitle">Group by:</span>
-              <select value={groupBy} onChange={(e) => handleGroupChange(e.target.value)}>
-                <option value="model">Model</option>
-                <option value="conversation">Conversation</option>
-                <option value="provider">Provider</option>
-                <option value="day">Day</option>
-                <option value="phase">Peak / Off-Peak</option>
-              </select>
+              <CustomSelect
+                value={groupBy}
+                onChange={handleGroupChange}
+                options={[
+                  { value: 'model', label: 'Model' },
+                  { value: 'conversation', label: 'Conversation' },
+                  { value: 'provider', label: 'Provider' },
+                  { value: 'day', label: 'Day' },
+                  { value: 'phase', label: 'Peak / Off-Peak' },
+                ]}
+              />
             </div>
           </div>
 
@@ -946,7 +1254,7 @@ export default function App() {
             <div className="card">
               <div className="kpi-label">Total Spend</div>
               <div className="kpi-value-row">
-                <div className="kpi-value">{fmtUsd(report.totals.cost)}</div>
+                <div className="kpi-value">{fmtUsd(globalDisplay?.cost ?? report.totals.cost)}</div>
                 {globalDeltas.cost && (
                   <span key={`gc-${globalDeltas.cost.seq}`} className="delta-pop">+{fmtUsd(globalDeltas.cost.value)}</span>
                 )}
@@ -958,7 +1266,7 @@ export default function App() {
             <div className="card">
               <div className="kpi-label">Total Tokens</div>
               <div className="kpi-value-row">
-                <div className="kpi-value">{fmtTok(totalTokens)}</div>
+                <div className="kpi-value">{fmtTok(globalDisplay?.tokens ?? totalTokens)}</div>
                 {globalDeltas.tokens && (
                   <span key={`gt-${globalDeltas.tokens.seq}`} className="delta-pop">+{fmtTok(globalDeltas.tokens.value)}</span>
                 )}
@@ -968,7 +1276,7 @@ export default function App() {
             <div className="card">
               <div className="kpi-label">Calls / Turns</div>
               <div className="kpi-value-row">
-                <div className="kpi-value">{report.totals.calls} / {report.totals.turns ?? 0}</div>
+                <div className="kpi-value">{Math.round(globalDisplay?.calls ?? report.totals.calls)} / {Math.round(globalDisplay?.turns ?? report.totals.turns ?? 0)}</div>
                 {(globalDeltas.calls || globalDeltas.turns) && (
                   <span key={`gn-${globalDeltas.calls?.seq || 0}-${globalDeltas.turns?.seq || 0}`} className="delta-pop">
                     +{globalDeltas.calls?.value || 0}{globalDeltas.turns ? ` / +${globalDeltas.turns.value}` : ''}
@@ -1043,20 +1351,25 @@ export default function App() {
           <div className="section-header">
             <h2 className="section-title">Conversation Detail</h2>
             {(session?.conversations?.length > 0 || !session?.found) && (
-              <select
+              <CustomSelect
                 value={session?.found ? session.conversation.id : ''}
-                onChange={(e) => {
-                  const val = e.target.value
+                align="right"
+                searchable
+                searchPlaceholder="Filter conversations…"
+                maxWidth={280}
+                options={[
+                  ...(!session?.found
+                    ? [{ value: '', label: 'New conversation (waiting…)' }]
+                    : []),
+                  ...(session?.conversations || []).map((c) => ({
+                    value: c.id,
+                    label: c.title,
+                  })),
+                ]}
+                onChange={(val) => {
                   if (val) handleSelectSession(val)
                 }}
-              >
-                {!session?.found && (
-                  <option value="">New conversation (waiting…)</option>
-                )}
-                {(session?.conversations || []).map((c) => (
-                  <option key={c.id} value={c.id}>{c.title}</option>
-                ))}
-              </select>
+              />
             )}
           </div>
 
@@ -1074,33 +1387,36 @@ export default function App() {
                 <div className="card">
                   <div className="kpi-label">Total (with Subagents)</div>
                   <div className="kpi-value-row">
-                    <div className="kpi-value">{fmtUsd(session.totals.cost)}</div>
+                    <div className="kpi-value">{fmtUsd(sessionDisplay?.cost ?? session.totals.cost)}</div>
                     {sessionDeltas.cost && (
                       <span key={`sc-${sessionDeltas.cost.seq}`} className="delta-pop">+{fmtUsd(sessionDeltas.cost.value)}</span>
                     )}
                   </div>
                   <div className="kpi-sub">
-                    Self {fmtUsd(session.self.totals.cost)} · {session.subagents.length} subagents
+                    Self {fmtUsd(sessionDisplay?.selfCost ?? session.self.totals.cost)} · {session.subagents.length} subagents
                   </div>
                 </div>
                 <div className="card">
                   <div className="kpi-label">Total Tokens</div>
                   <div className="kpi-value-row">
                     <div className="kpi-value">
-                      {fmtTok(session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output)}
+                      {fmtTok(sessionDisplay?.tokens ?? (session.totals.input + session.totals.cacheRead + session.totals.cacheWrite + session.totals.output))}
                     </div>
                     {sessionDeltas.tokens && (
                       <span key={`st-${sessionDeltas.tokens.seq}`} className="delta-pop">+{fmtTok(sessionDeltas.tokens.value)}</span>
                     )}
                   </div>
                   <div className="kpi-sub">
-                    Cache hit {calcCacheHit(session.totals)}% · {fmtTok(session.totals.input)} / {fmtTok(session.totals.cacheRead)} / {fmtTok(session.totals.output)}
+                    Cache hit {calcCacheHit({
+                      input: sessionDisplay?.input ?? session.totals.input,
+                      cacheRead: sessionDisplay?.cacheRead ?? session.totals.cacheRead,
+                    })}% · {fmtTok(sessionDisplay?.input ?? session.totals.input)} / {fmtTok(sessionDisplay?.cacheRead ?? session.totals.cacheRead)} / {fmtTok(sessionDisplay?.output ?? session.totals.output)}
                   </div>
                 </div>
                 <div className="card">
                   <div className="kpi-label">Calls / Turns</div>
                   <div className="kpi-value-row">
-                    <div className="kpi-value">{session.totals.calls} / {session.totals.turns ?? 0}</div>
+                    <div className="kpi-value">{Math.round(sessionDisplay?.calls ?? session.totals.calls)} / {Math.round(sessionDisplay?.turns ?? session.totals.turns ?? 0)}</div>
                     {(sessionDeltas.calls || sessionDeltas.turns) && (
                       <span key={`sn-${sessionDeltas.calls?.seq || 0}-${sessionDeltas.turns?.seq || 0}`} className="delta-pop">
                         +{sessionDeltas.calls?.value || 0}{sessionDeltas.turns ? ` / +${sessionDeltas.turns.value}` : ''}
@@ -1115,8 +1431,8 @@ export default function App() {
                     <div className="kpi-value">
                       {session.context
                         ? (session.context.pct !== null
-                            ? `${session.context.pct.toFixed(1)}%`
-                            : fmtTok(session.context.currentTokens))
+                            ? `${(sessionDisplay?.contextPct ?? session.context.pct).toFixed(1)}%`
+                            : fmtTok(sessionDisplay?.context ?? session.context.currentTokens))
                         : '-'}
                     </div>
                     {sessionDeltas.context && (
@@ -1126,8 +1442,8 @@ export default function App() {
                   <div className="kpi-sub">
                     {session.context
                       ? (session.context.maxTokens
-                          ? `${fmtTok(session.context.currentTokens)} / ${fmtTok(session.context.maxTokens)}`
-                          : `${fmtTok(session.context.currentTokens)} (max unknown)`)
+                          ? `${fmtTok(sessionDisplay?.context ?? session.context.currentTokens)} / ${fmtTok(session.context.maxTokens)}`
+                          : `${fmtTok(sessionDisplay?.context ?? session.context.currentTokens)} (max unknown)`)
                       : 'No turns yet'}
                   </div>
                   {session.context?.pct !== null && session.context?.pct !== undefined && (
@@ -1135,7 +1451,7 @@ export default function App() {
                       <div
                         className="ctx-fill"
                         style={{
-                          width: `${Math.min(100, session.context.pct)}%`,
+                          width: `${Math.min(100, sessionDisplay?.contextPct ?? session.context.pct)}%`,
                           background: session.context.pct >= 85 ? '#dc2626' : session.context.pct >= 60 ? '#eab308' : '#3b82f6',
                         }}
                       />
