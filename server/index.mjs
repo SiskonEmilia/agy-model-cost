@@ -102,7 +102,7 @@ server.registerTool(
     const requestedId = typeof args.conversationId === 'string' && args.conversationId.trim()
       ? args.conversationId.trim()
       : null
-    const [report, session, accountUsage] = await Promise.all([
+    const [reportRes, sessionRes, usageRes] = await Promise.allSettled([
       store.getReport({ range, groupBy: 'model' }),
       store.getConversationCost(requestedId, {
         followCurrent: !requestedId,
@@ -110,6 +110,9 @@ server.registerTool(
       }),
       fetchAccountUsage(),
     ])
+    const report = reportRes.status === 'fulfilled' ? reportRes.value : null
+    const session = sessionRes.status === 'fulfilled' ? sessionRes.value : null
+    const accountUsage = usageRes.status === 'fulfilled' ? usageRes.value : { available: false }
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: { view, version: live.version, report, session, accountUsage },
@@ -172,7 +175,7 @@ server.registerTool(
     const report = await store.getReport(args)
     return {
       content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { report },
+      structuredContent: { version: live.version, report },
     }
   },
 )
@@ -209,6 +212,7 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: {
+        version: live.version,
         session: {
           ...session,
           waitingForCurrent: Boolean(session.waitingForCurrent || (!allowFallback && !session.found)),
@@ -357,7 +361,7 @@ server.registerTool(
       })
     }
 
-    const [report, session, accountUsage] = await Promise.all([
+    const [reportRes, sessionRes, usageRes] = await Promise.allSettled([
       store.getReport({
         range: args.range || 'all',
         groupBy: args.groupBy || 'model',
@@ -366,6 +370,9 @@ server.registerTool(
       sessionPromise,
       fetchAccountUsage(),
     ])
+    const report = reportRes.status === 'fulfilled' ? reportRes.value : null
+    const session = sessionRes.status === 'fulfilled' ? sessionRes.value : null
+    const accountUsage = usageRes.status === 'fulfilled' ? usageRes.value : null
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: { changed: true, version: waitResult.version, report, session, accountUsage },

@@ -838,10 +838,19 @@ export default function App() {
   const connectedRef = useRef(false)
   const hasToolResultRef = useRef(false)
   const selectionSeqRef = useRef(0)
+  const reportFilterSeqRef = useRef(0)
+  const lastAccountFetchRef = useRef(0)
+  const accountUsageInFlightRef = useRef(false)
   const hostConvRef = useRef(getHostConversationId())
   const workspaceUrisRef = useRef([])
   const sessionTargetRef = useRef(sessionTarget)
   sessionTargetRef.current = sessionTarget
+  const rangeRef = useRef(range)
+  rangeRef.current = range
+  const groupByRef = useRef(groupBy)
+  groupByRef.current = groupBy
+  const excludedProvidersRef = useRef(excludedProviders)
+  excludedProvidersRef.current = excludedProviders
 
   const callServer = useCallback(async (name, args = {}) => {
     if (sidecarMode) {
@@ -865,10 +874,18 @@ export default function App() {
       }
     }
     const res = await mcpApp.callServerTool({ name, arguments: args })
+    if (res?.isError) {
+      const msg = res?.content?.find((c) => c?.type === 'text' && c.text)?.text || `${name} failed`
+      throw new Error(msg)
+    }
     return res?.structuredContent || {}
   }, [sidecarMode])
 
-  const loadReport = useCallback(async (nextRange = range, nextGroup = groupBy, nextExcluded = excludedProviders) => {
+  const loadReport = useCallback(async (
+    nextRange = rangeRef.current,
+    nextGroup = groupByRef.current,
+    nextExcluded = excludedProvidersRef.current,
+  ) => {
     setLoading(true)
     try {
       const data = await callServer('app_get_report', {
@@ -876,6 +893,9 @@ export default function App() {
         groupBy: nextGroup,
         excludedProviders: nextExcluded,
       })
+      if (typeof data.version === 'number' && data.version > versionRef.current) {
+        versionRef.current = data.version
+      }
       if (data.report) setReport(data.report)
       setError(null)
     } catch (err) {
@@ -883,7 +903,7 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [callServer, range, groupBy, excludedProviders])
+  }, [callServer])
 
   const applyHostSession = useCallback((nextSession, { hostId = null } = {}) => {
     if (!nextSession) return
@@ -917,6 +937,9 @@ export default function App() {
         args.workspaceUris = workspaceUrisRef.current
       }
       const data = await callServer('app_get_session', args)
+      if (typeof data.version === 'number' && data.version > versionRef.current) {
+        versionRef.current = data.version
+      }
       if (selectionSeqRef.current !== seq) return
       if (data.session) setSession(data.session)
     } catch (err) {
@@ -944,11 +967,16 @@ export default function App() {
   }, [loadSession])
 
   const loadAccountUsage = useCallback(async () => {
+    if (accountUsageInFlightRef.current) return
+    accountUsageInFlightRef.current = true
     try {
       const data = await callServer('app_get_account_usage', {})
+      lastAccountFetchRef.current = Date.now()
       if (data.accountUsage) setAccountUsage(data.accountUsage)
     } catch {
       // optional
+    } finally {
+      accountUsageInFlightRef.current = false
     }
   }, [callServer])
 
@@ -972,12 +1000,15 @@ export default function App() {
             },
           })
           if (cancelled) return
-          connectedRef.current = true
-          setConnected(true)
           if (typeof data.version === 'number') versionRef.current = data.version
           if (data.report) setReport(data.report)
           if (data.session) applyHostSession(data.session, { hostId: data.hostConversationId || initialConv })
-          if (data.accountUsage) setAccountUsage(data.accountUsage)
+          if (data.accountUsage) {
+            lastAccountFetchRef.current = Date.now()
+            setAccountUsage(data.accountUsage)
+          }
+          connectedRef.current = true
+          setConnected(true)
           setLoading(false)
         } catch (err) {
           if (cancelled) return
@@ -1012,12 +1043,17 @@ export default function App() {
     }
     mcpApp.ontoolresult = (result) => {
       const sc = result?.structuredContent
-      hasToolResultRef.current = true
+      if (sc?.report || sc?.session || sc?.accountUsage || typeof sc?.version === 'number') {
+        hasToolResultRef.current = true
+      }
       if (sc?.view === 'session') setTab('session')
       else if (sc?.view === 'global') setTab('global')
       if (sc?.report) setReport(sc.report)
       if (sc?.session) applyHostSession(sc.session)
-      if (sc?.accountUsage) setAccountUsage(sc.accountUsage)
+      if (sc?.accountUsage) {
+        lastAccountFetchRef.current = Date.now()
+        setAccountUsage(sc.accountUsage)
+      }
       if (typeof sc?.version === 'number') versionRef.current = sc.version
       setLoading(false)
     }
@@ -1027,23 +1063,27 @@ export default function App() {
     }
 
     mcpApp.connect().then(async () => {
-      connectedRef.current = true
-      setConnected(true)
       const ctx = mcpApp.getHostContext()
       if (ctx?.theme) applyDocumentTheme(ctx.theme)
       if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
-      if (hasToolResultRef.current) {
-        setLoading(false)
-        return
+      if (!hasToolResultRef.current) {
+        // Load report & session immediately without blocking on fetchAccountUsage()
+        loadAccountUsage()
+        const [reportRes, sessionRes] = await Promise.all([
+          callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
+          callServer('app_get_session', { followCurrent: true }).catch(() => ({})),
+        ])
+        if (typeof reportRes.version === 'number' && reportRes.version > versionRef.current) {
+          versionRef.current = reportRes.version
+        }
+        if (typeof sessionRes.version === 'number' && sessionRes.version > versionRef.current) {
+          versionRef.current = sessionRes.version
+        }
+        if (reportRes.report && !hasToolResultRef.current) setReport(reportRes.report)
+        if (sessionRes.session && !hasToolResultRef.current) applyHostSession(sessionRes.session)
       }
-      // Load report & session immediately without blocking on fetchAccountUsage()
-      loadAccountUsage()
-      const [reportRes, sessionRes] = await Promise.all([
-        callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
-        callServer('app_get_session', { followCurrent: true }).catch(() => ({})),
-      ])
-      if (reportRes.report) setReport(reportRes.report)
-      if (sessionRes.session && !hasToolResultRef.current) applyHostSession(sessionRes.session)
+      connectedRef.current = true
+      setConnected(true)
       setLoading(false)
     }).catch((err) => {
       setError(err?.message || 'Failed to connect to host')
@@ -1055,6 +1095,7 @@ export default function App() {
     if (!autoRefresh || !connected) return
     let cancelled = false
     let waiting = false
+    let retryTimer = null
 
     const waitLoop = async () => {
       if (cancelled || waiting) return
@@ -1062,6 +1103,7 @@ export default function App() {
       try {
         while (!cancelled && connectedRef.current && document.visibilityState === 'visible') {
           const seq = selectionSeqRef.current
+          const filterSeq = reportFilterSeqRef.current
           const target = sessionTargetRef.current
           const followCurrent = target.mode === 'current'
           const data = await callServer('app_wait_update', {
@@ -1070,53 +1112,80 @@ export default function App() {
             conversationId: !followCurrent ? (target.conversationId || undefined) : undefined,
             hostConversationId: hostConvRef.current || undefined,
             workspaceUris: workspaceUrisRef.current.length > 0 ? workspaceUrisRef.current : undefined,
-            range,
-            groupBy,
-            excludedProviders,
+            range: rangeRef.current,
+            groupBy: groupByRef.current,
+            excludedProviders: excludedProvidersRef.current,
           })
           if (cancelled) break
-          if (typeof data.version === 'number') versionRef.current = data.version
+          if (typeof data.version !== 'number') {
+            throw new Error('Invalid update response')
+          }
+          versionRef.current = data.version
           if (data.changed) {
-            if (data.report) setReport(data.report)
-            if (data.accountUsage) setAccountUsage(data.accountUsage)
-            if (data.session && selectionSeqRef.current === seq) {
-              if (!followCurrent) {
-                if (data.session.found && data.session.conversation?.id === target.conversationId) {
+            if (data.accountUsage) {
+              lastAccountFetchRef.current = Date.now()
+              setAccountUsage(data.accountUsage)
+            }
+            if (reportFilterSeqRef.current === filterSeq) {
+              if (data.report) setReport(data.report)
+            } else {
+              loadReport(rangeRef.current, groupByRef.current, excludedProvidersRef.current)
+            }
+            if (selectionSeqRef.current === seq) {
+              if (data.session) {
+                if (!followCurrent) {
+                  if (data.session.found && data.session.conversation?.id === target.conversationId) {
+                    setSession(data.session)
+                  }
+                } else {
                   setSession(data.session)
                 }
-              } else {
-                setSession(data.session)
               }
+            } else {
+              reloadCurrentSession()
             }
           }
         }
       } catch {
         // retry gently if connection hiccups
-        if (!cancelled) setTimeout(() => { waiting = false; waitLoop() }, 2000)
+        if (!cancelled) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null
+            waiting = false
+            waitLoop()
+          }, 2000)
+        }
         return
       }
       waiting = false
     }
 
-    waitLoop()
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') waitLoop()
+    const refreshQuotaIfStale = (minAgeMs) => {
+      if (cancelled || !connectedRef.current || document.visibilityState !== 'visible') return
+      if (Date.now() - lastAccountFetchRef.current >= minAgeMs) {
+        loadAccountUsage()
+      }
     }
-    document.addEventListener('visibilitychange', onVisible)
+
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        waitLoop()
+        refreshQuotaIfStale(10_000)
+      }
+    }
+
+    waitLoop()
+    const quotaTimer = setInterval(() => refreshQuotaIfStale(55_000), 60_000)
+    document.addEventListener('visibilitychange', onVisibleOrFocus)
+    window.addEventListener('focus', onVisibleOrFocus)
     return () => {
       cancelled = true
-      document.removeEventListener('visibilitychange', onVisible)
+      if (retryTimer) clearTimeout(retryTimer)
+      clearInterval(quotaTimer)
+      document.removeEventListener('visibilitychange', onVisibleOrFocus)
+      window.removeEventListener('focus', onVisibleOrFocus)
     }
-  }, [
-    autoRefresh,
-    connected,
-    callServer,
-    sessionTarget.mode,
-    sessionTarget.conversationId,
-    range,
-    groupBy,
-    excludedProviders,
-  ])
+  }, [autoRefresh, connected, callServer, loadReport, reloadCurrentSession, loadAccountUsage])
 
   useEffect(() => {
     if (!editingRoute) return
@@ -1128,21 +1197,27 @@ export default function App() {
   }, [editingRoute, searchQuery, callServer])
 
   const handleRangeChange = (next) => {
+    rangeRef.current = next
+    reportFilterSeqRef.current += 1
     setRange(next)
-    loadReport(next, groupBy, excludedProviders)
+    loadReport(next, groupByRef.current, excludedProvidersRef.current)
   }
 
   const handleGroupChange = (next) => {
+    groupByRef.current = next
+    reportFilterSeqRef.current += 1
     setGroupBy(next)
-    loadReport(range, next, excludedProviders)
+    loadReport(rangeRef.current, next, excludedProvidersRef.current)
   }
 
   const toggleProvider = (provider) => {
-    const next = excludedProviders.includes(provider)
-      ? excludedProviders.filter(p => p !== provider)
-      : [...excludedProviders, provider]
+    const next = excludedProvidersRef.current.includes(provider)
+      ? excludedProvidersRef.current.filter(p => p !== provider)
+      : [...excludedProvidersRef.current, provider]
+    excludedProvidersRef.current = next
+    reportFilterSeqRef.current += 1
     setExcludedProviders(next)
-    loadReport(range, groupBy, next)
+    loadReport(rangeRef.current, groupByRef.current, next)
   }
 
   const handleRefreshCostMap = async () => {

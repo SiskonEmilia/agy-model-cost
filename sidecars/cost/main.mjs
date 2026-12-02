@@ -83,7 +83,7 @@ app.api('/api/init', async (data = {}) => {
   const groupBy = data.groupBy || 'model'
   const excludedProviders = parseExcludedProviders(data.excludedProviders)
 
-  const [report, rawSession, accountUsage] = await Promise.all([
+  const [reportRes, sessionRes, usageRes] = await Promise.allSettled([
     store.getReport({ range, groupBy, excludedProviders }),
     store.getConversationCost(undefined, {
       followCurrent: true,
@@ -93,16 +93,21 @@ app.api('/api/init', async (data = {}) => {
     }),
     fetchAccountUsage(),
   ])
+  const report = reportRes.status === 'fulfilled' ? reportRes.value : null
+  const rawSession = sessionRes.status === 'fulfilled' ? sessionRes.value : null
+  const accountUsage = usageRes.status === 'fulfilled' ? usageRes.value : { available: false }
 
   return {
     view: 'session',
     version: live.version,
     hostConversationId,
     report,
-    session: {
-      ...rawSession,
-      waitingForCurrent: Boolean(rawSession.waitingForCurrent || !rawSession.found),
-    },
+    session: rawSession
+      ? {
+          ...rawSession,
+          waitingForCurrent: Boolean(rawSession.waitingForCurrent || !rawSession.found),
+        }
+      : null,
     accountUsage,
   }
 }, 'GET')
@@ -190,7 +195,7 @@ app.api('/api/wait-update', async (data = {}) => {
     })
   }
 
-  const [report, session, accountUsage] = await Promise.all([
+  const [reportRes, sessionRes, usageRes] = await Promise.allSettled([
     store.getReport({
       range: data.range || 'all',
       groupBy: data.groupBy || 'model',
@@ -199,6 +204,9 @@ app.api('/api/wait-update', async (data = {}) => {
     sessionPromise,
     fetchAccountUsage(),
   ])
+  const report = reportRes.status === 'fulfilled' ? reportRes.value : null
+  const session = sessionRes.status === 'fulfilled' ? sessionRes.value : null
+  const accountUsage = usageRes.status === 'fulfilled' ? usageRes.value : null
 
   return {
     changed: true,

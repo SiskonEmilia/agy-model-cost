@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { inferProvider, scanTranscriptFile } from '../lib/scanner.mjs'
+import { inferProvider, loadConversationMetadata, scanTranscriptFile } from '../lib/scanner.mjs'
 import { LiveCoordinator } from '../lib/live.mjs'
 import { forecastBucketQuota, normalizeQuotaSummary, summarizeQuotaPools } from '../lib/quota.mjs'
 import { CostStore } from '../lib/store.mjs'
@@ -152,12 +152,13 @@ test('CostStore aggregates report and supports custom mapping rules', async () =
     const dataDir = join(root, 'data')
     const logDir = join(agyHome, 'brain', 'conv-1', '.system_generated', 'logs')
     await mkdir(logDir, { recursive: true })
+    const todayIso = new Date().toISOString()
     await writeFile(join(logDir, 'transcript.jsonl'), [
       JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hi' }),
       JSON.stringify({
         step_index: 1,
         model: 'gemini-4-hydrogen-medium',
-        created_at: '2026-11-30T05:00:00Z',
+        created_at: todayIso,
         input_tokens: 1_000_000,
         cache_read_tokens: 0,
         output_tokens: 100_000,
@@ -367,6 +368,58 @@ test('CostStore followCurrent resolves host, hook, subagent-to-root, workspace, 
     assert.equal(hostWaiting.activeConversationId, 'conv-brand-new')
     assert.equal(hostWaiting.activeSource, 'host')
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('CostStore defaults antigravityHome and resolves live/hook updates without explicit option', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-cost-default-home-'))
+  const prevEnv = process.env.ANTIGRAVITY_HOME
+  try {
+    const agyHome = join(root, 'agy')
+    const dataDir = join(root, 'data')
+    const logDir = join(agyHome, 'brain', 'conv-default-1', '.system_generated', 'logs')
+    await mkdir(logDir, { recursive: true })
+    await mkdir(dataDir, { recursive: true })
+    await writeFile(join(logDir, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hi' }),
+      JSON.stringify({
+        step_index: 1,
+        model: 'gemini-2.5-pro',
+        created_at: '2026-12-01T10:00:00Z',
+        input_tokens: 500,
+        cache_read_tokens: 0,
+        output_tokens: 100,
+      }),
+    ].join('\n'))
+    await writeFile(join(dataDir, 'active-conversation.json'), JSON.stringify({
+      conversationId: 'conv-default-1',
+      hookEventName: 'PostInvocation',
+      updatedAt: Date.now(),
+    }))
+
+    process.env.ANTIGRAVITY_HOME = agyHome
+    assert.ok(loadConversationMetadata(undefined) instanceof Map)
+
+    const store = new CostStore({ dataDir })
+    await store.init()
+    assert.equal(store.antigravityHome, agyHome)
+
+    const fromHook = await store.getConversationCost(undefined, { followCurrent: true })
+    assert.equal(fromHook.found, true)
+    assert.equal(fromHook.conversation.id, 'conv-default-1')
+    assert.equal(fromHook.activeSource, 'hook')
+
+    const fromLive = await store.getConversationCost(undefined, {
+      followCurrent: true,
+      recentConversationIds: ['conv-default-1'],
+    })
+    assert.equal(fromLive.found, true)
+    assert.equal(fromLive.conversation.id, 'conv-default-1')
+    assert.equal(fromLive.activeSource, 'live')
+  } finally {
+    if (prevEnv === undefined) delete process.env.ANTIGRAVITY_HOME
+    else process.env.ANTIGRAVITY_HOME = prevEnv
     await rm(root, { recursive: true, force: true })
   }
 })
