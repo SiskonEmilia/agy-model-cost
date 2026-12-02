@@ -1565,7 +1565,7 @@ export default function App() {
                         <td>{g.label}</td>
                         <td className="num">{fmtUsd(g.cost)}</td>
                         <td className="num">
-                          <span className="bar-track"><span className="bar-fill" style={{ width: `${Math.min(100, share)}%` }} /></span>
+                          <span className="bar-track" title={`${share.toFixed(1)}%`}><span className="bar-fill" style={{ width: `${Math.min(100, share)}%` }} /></span>
                         </td>
                         <td className="num">{g.calls}</td>
                         <td className="num">{fmtTok(g.input)}</td>
@@ -1766,9 +1766,18 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {session.self.models.map((m) => (
+                  {(session.models || session.self.models).map((m) => (
                     <tr key={m.model}>
-                      <td>{m.model}</td>
+                      <td>
+                        <div>{m.model}</div>
+                        {m.subagentCalls > 0 && (
+                          <div className="subtitle">
+                            {m.subagentCalls === m.calls
+                              ? 'Subagent only'
+                              : `incl. ${m.subagentCalls} subagent (${fmtUsd(m.subagentCost || 0)})`}
+                          </div>
+                        )}
+                      </td>
                       <td>
                         {m.resolvedKey ? (
                           <span className={`badge ${m.phase === 'offpeak' ? 'badge-offpeak' : m.phase === 'peak' ? 'badge-peak' : 'badge-ok'}`}>
@@ -1787,6 +1796,56 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+
+              {session.subagents?.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <div className="section-header">
+                    <h3 className="section-title">Subagents ({session.subagents.length})</h3>
+                  </div>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Subagent</th>
+                        <th>Models</th>
+                        <th className="num">Calls</th>
+                        <th className="num">Tokens</th>
+                        <th className="num">Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {session.subagents.map((sub) => {
+                        const subTokens =
+                          (sub.totals.input || 0) +
+                          (sub.totals.cacheRead || 0) +
+                          (sub.totals.cacheWrite || 0) +
+                          (sub.totals.output || 0)
+                        return (
+                          <tr key={sub.id}>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => handleSelectSession(sub.id)}
+                                title={`Inspect subagent: ${sub.title}`}
+                              >
+                                {sub.title}
+                              </button>
+                            </td>
+                            <td>
+                              <span className="subtitle">
+                                {sub.models.map((sm) => sm.model).join(', ') || '-'}
+                              </span>
+                            </td>
+                            <td className="num">{sub.totals.calls}</td>
+                            <td className="num">{fmtTok(subTokens)}</td>
+                            <td className="num">{fmtUsd(sub.totals.cost)}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </>
           )}
         </div>

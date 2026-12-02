@@ -423,3 +423,97 @@ test('CostStore defaults antigravityHome and resolves live/hook updates without 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('CostStore getConversationCost merges subagent models into combined session.models', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const root = await mkdtemp(join(tmpdir(), 'agy-cost-submodels-'))
+  try {
+    const agyHome = join(root, 'agy')
+    const dataDir = join(root, 'data')
+    await mkdir(agyHome, { recursive: true })
+    await mkdir(dataDir, { recursive: true })
+
+    const writeConv = async (id, entries) => {
+      const logDir = join(agyHome, 'brain', id, '.system_generated', 'logs')
+      await mkdir(logDir, { recursive: true })
+      await writeFile(join(logDir, 'transcript.jsonl'), entries.map(e => JSON.stringify(e)).join('\n'))
+    }
+
+    await writeConv('conv-root', [
+      { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hi' },
+      {
+        step_index: 1,
+        model: 'gemini-2.5-pro',
+        created_at: '2026-12-01T10:00:00Z',
+        input_tokens: 1000,
+        cache_read_tokens: 0,
+        output_tokens: 100,
+      },
+    ])
+    await writeConv('conv-sub-1', [
+      {
+        step_index: 0,
+        model: 'gemini-2.5-pro',
+        created_at: '2026-12-01T10:01:00Z',
+        input_tokens: 2000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+      },
+      {
+        step_index: 1,
+        model: 'gemini-2.5-flash',
+        created_at: '2026-12-01T10:02:00Z',
+        input_tokens: 3000,
+        cache_read_tokens: 0,
+        output_tokens: 300,
+      },
+    ])
+
+    const db = new DatabaseSync(join(agyHome, 'conversation_summaries.db'))
+    try {
+      db.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT,
+          workspace_uris TEXT,
+          parent_conversation_id TEXT,
+          nesting_depth INTEGER,
+          last_modified_time TEXT
+        );
+      `)
+      const ins = db.prepare(`
+        INSERT INTO conversation_summaries
+        (conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth, last_modified_time)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      ins.run('conv-root', 'Root Chat', '[]', '', 0, '2026-12-01T10:00:00Z')
+      ins.run('conv-sub-1', 'Research Subagent', '[]', 'conv-root', 1, '2026-12-01T10:02:00Z')
+    } finally {
+      db.close()
+    }
+
+    const store = new CostStore({ dataDir, antigravityHome: agyHome })
+    await store.init()
+
+    const session = await store.getConversationCost('conv-root')
+    assert.equal(session.found, true)
+    assert.equal(session.self.models.length, 1)
+    assert.equal(session.subagents.length, 1)
+    assert.equal(session.models.length, 2)
+
+    const pro = session.models.find(m => m.model === 'gemini-2.5-pro')
+    const flash = session.models.find(m => m.model === 'gemini-2.5-flash')
+    assert.ok(pro && flash)
+    assert.equal(pro.calls, 2)
+    assert.equal(pro.subagentCalls, 1)
+    assert.ok(pro.subagentCost > 0)
+    assert.equal(flash.calls, 1)
+    assert.equal(flash.subagentCalls, 1)
+    assert.equal(flash.subagentCost, flash.cost)
+
+    const sumModelCost = session.models.reduce((acc, m) => acc + m.cost, 0)
+    assert.ok(Math.abs(sumModelCost - session.totals.cost) < 1e-12)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
