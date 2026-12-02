@@ -34,13 +34,37 @@ function parseExcludedProviders(raw) {
   return []
 }
 
-function resolveRequestedId(data, app) {
-  const raw = typeof data?.conversationId === 'string' && data.conversationId.trim()
+function parseWorkspaceUris(raw) {
+  if (Array.isArray(raw)) return raw.filter((s) => typeof s === 'string' && s.trim())
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (Array.isArray(parsed)) return parsed.filter((s) => typeof s === 'string' && s.trim())
+      } catch {
+        // fall through to comma split
+      }
+    }
+    return trimmed.split(',').map(s => s.trim()).filter(Boolean)
+  }
+  return []
+}
+
+function resolveHostId(data, app) {
+  if (typeof data?.hostConversationId === 'string' && data.hostConversationId.trim()) {
+    return data.hostConversationId.trim()
+  }
+  if (typeof app.config?.conversationId === 'string' && app.config.conversationId.trim()) {
+    return app.config.conversationId.trim()
+  }
+  return null
+}
+
+function resolvePinnedId(data) {
+  return typeof data?.conversationId === 'string' && data.conversationId.trim()
     ? data.conversationId.trim()
-    : (typeof app.config?.conversationId === 'string' && app.config.conversationId.trim()
-        ? app.config.conversationId.trim()
-        : null)
-  return raw
+    : null
 }
 
 const app = new SidecarApp()
@@ -53,25 +77,31 @@ app.page('/', () => {
 })
 
 app.api('/api/init', async (data = {}) => {
-  const requestedId = resolveRequestedId(data, app)
+  const hostConversationId = resolveHostId(data, app) || resolvePinnedId(data)
+  const workspaceUris = parseWorkspaceUris(data.workspaceUris)
   const range = data.range || 'all'
   const groupBy = data.groupBy || 'model'
   const excludedProviders = parseExcludedProviders(data.excludedProviders)
 
   const [report, rawSession, accountUsage] = await Promise.all([
     store.getReport({ range, groupBy, excludedProviders }),
-    store.getConversationCost(requestedId, { fallbackToLatest: false }),
+    store.getConversationCost(undefined, {
+      followCurrent: true,
+      hostConversationId,
+      workspaceUris,
+      fallbackToLatest: !hostConversationId,
+    }),
     fetchAccountUsage(),
   ])
 
   return {
     view: 'session',
     version: live.version,
-    hostConversationId: requestedId,
+    hostConversationId,
     report,
     session: {
       ...rawSession,
-      waitingForCurrent: !rawSession.found,
+      waitingForCurrent: Boolean(rawSession.waitingForCurrent || !rawSession.found),
     },
     accountUsage,
   }
@@ -87,15 +117,24 @@ app.api('/api/report', async (data = {}) => {
 }, 'GET')
 
 app.api('/api/session', async (data = {}) => {
-  const requestedId = resolveRequestedId(data, app)
+  const followCurrent = data.followCurrent === 'true' || data.followCurrent === true
+  const hostConversationId = resolveHostId(data, app)
+  const pinnedId = resolvePinnedId(data)
+  const workspaceUris = parseWorkspaceUris(data.workspaceUris)
   const allowFallback = data.allowFallback === 'true' || data.allowFallback === true
-  const rawSession = await store.getConversationCost(requestedId, {
-    fallbackToLatest: allowFallback,
-  })
+  const rawSession = await store.getConversationCost(
+    followCurrent ? undefined : pinnedId,
+    {
+      followCurrent,
+      hostConversationId,
+      workspaceUris,
+      fallbackToLatest: followCurrent ? !hostConversationId : allowFallback,
+    },
+  )
   return {
     session: {
       ...rawSession,
-      waitingForCurrent: !allowFallback && !rawSession.found,
+      waitingForCurrent: Boolean(rawSession.waitingForCurrent || (!allowFallback && !rawSession.found)),
     },
   }
 }, 'GET')
@@ -114,19 +153,41 @@ app.api('/api/wait-update', async (data = {}) => {
     return { changed: false, version: waitResult.version }
   }
 
-  const requestedId = resolveRequestedId(data, app)
+  const followCurrent = data.followCurrent === 'true' || data.followCurrent === true
+  const hostConversationId = resolveHostId(data, app)
+  const pinnedId = resolvePinnedId(data)
+  const workspaceUris = parseWorkspaceUris(data.workspaceUris)
   const waitingForCurrent = data.waitingForCurrent === 'true' || data.waitingForCurrent === true
   let sessionPromise
-  if (requestedId) {
-    sessionPromise = store.getConversationCost(requestedId, { fallbackToLatest: false })
-      .then((s) => ({ ...s, waitingForCurrent: !s.found }))
+  if (followCurrent) {
+    sessionPromise = store.getConversationCost(undefined, {
+      followCurrent: true,
+      hostConversationId,
+      workspaceUris,
+      recentConversationIds: waitResult.conversationIds || [],
+      fallbackToLatest: !hostConversationId,
+    })
+  } else if (pinnedId) {
+    sessionPromise = store.getConversationCost(pinnedId, {
+      fallbackToLatest: false,
+      hostConversationId,
+      workspaceUris,
+    }).then((s) => ({ ...s, waitingForCurrent: Boolean(s.waitingForCurrent || !s.found) }))
   } else if (waitingForCurrent) {
-    const updatedIds = waitResult.conversationIds || []
-    const latestUpdatedId = updatedIds.length > 0 ? updatedIds[updatedIds.length - 1] : null
-    sessionPromise = store.getConversationCost(latestUpdatedId, { fallbackToLatest: false })
-      .then((s) => ({ ...s, waitingForCurrent: !s.found }))
+    sessionPromise = store.getConversationCost(undefined, {
+      followCurrent: true,
+      hostConversationId,
+      workspaceUris,
+      recentConversationIds: waitResult.conversationIds || [],
+      fallbackToLatest: false,
+    })
   } else {
-    sessionPromise = store.getConversationCost(undefined)
+    sessionPromise = store.getConversationCost(undefined, {
+      followCurrent: true,
+      hostConversationId,
+      workspaceUris,
+      recentConversationIds: waitResult.conversationIds || [],
+    })
   }
 
   const [report, session, accountUsage] = await Promise.all([

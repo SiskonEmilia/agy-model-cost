@@ -1,5 +1,19 @@
 {
   "agy-model-cost-refresh": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node scripts/notify.mjs",
+        "timeout": 2
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node scripts/notify.mjs",
+        "timeout": 2
+      }
+    ],
     "PostInvocation": [
       {
         "type": "command",

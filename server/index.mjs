@@ -99,9 +99,15 @@ server.registerTool(
   async (args = {}) => {
     const view = args.view || 'global'
     const range = args.range || 'all'
+    const requestedId = typeof args.conversationId === 'string' && args.conversationId.trim()
+      ? args.conversationId.trim()
+      : null
     const [report, session, accountUsage] = await Promise.all([
       store.getReport({ range, groupBy: 'model' }),
-      store.getConversationCost(args.conversationId),
+      store.getConversationCost(requestedId, {
+        followCurrent: !requestedId,
+        hostConversationId: requestedId,
+      }),
       fetchAccountUsage(),
     ])
     return {
@@ -128,7 +134,11 @@ server.registerTool(
       ? args.conversationId.trim()
       : null
     const [session, accountUsage] = await Promise.all([
-      store.getConversationCost(requestedId, { fallbackToLatest: !requestedId }),
+      store.getConversationCost(requestedId, {
+        followCurrent: !requestedId,
+        hostConversationId: requestedId,
+        fallbackToLatest: !requestedId,
+      }),
       fetchAccountUsage(),
     ])
     return {
@@ -138,7 +148,7 @@ server.registerTool(
         version: live.version,
         session: {
           ...session,
-          waitingForCurrent: Boolean(requestedId) && !session.found,
+          waitingForCurrent: Boolean(session.waitingForCurrent || (requestedId && !session.found)),
         },
         accountUsage,
       },
@@ -175,18 +185,33 @@ server.registerTool(
     inputSchema: {
       conversationId: z.string().optional(),
       allowFallback: z.boolean().optional(),
+      followCurrent: z.boolean().optional(),
+      hostConversationId: z.string().optional(),
+      workspaceUris: z.array(z.string()).optional(),
     },
     _meta: { ui: { visibility: ['app'] } },
   },
   async (args = {}) => {
     const allowFallback = args.allowFallback !== false
-    const session = await store.getConversationCost(args.conversationId, { fallbackToLatest: allowFallback })
+    const followCurrent = Boolean(args.followCurrent)
+    const hostConversationId = typeof args.hostConversationId === 'string' && args.hostConversationId.trim()
+      ? args.hostConversationId.trim()
+      : null
+    const session = await store.getConversationCost(
+      followCurrent ? undefined : args.conversationId,
+      {
+        fallbackToLatest: followCurrent ? !hostConversationId : allowFallback,
+        followCurrent,
+        hostConversationId,
+        workspaceUris: args.workspaceUris,
+      },
+    )
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: {
         session: {
           ...session,
-          waitingForCurrent: !allowFallback && !session.found,
+          waitingForCurrent: Boolean(session.waitingForCurrent || (!allowFallback && !session.found)),
         },
       },
     }
@@ -276,6 +301,9 @@ server.registerTool(
     inputSchema: {
       sinceVersion: z.number().optional(),
       conversationId: z.string().optional(),
+      followCurrent: z.boolean().optional(),
+      hostConversationId: z.string().optional(),
+      workspaceUris: z.array(z.string()).optional(),
       waitingForCurrent: z.boolean().optional(),
       range: z.enum(['all', 'today', '7d', '30d']).optional(),
       groupBy: z.enum(['model', 'provider', 'conversation', 'day', 'phase']).optional(),
@@ -291,19 +319,42 @@ server.registerTool(
         structuredContent: { changed: false, version: waitResult.version },
       }
     }
+    const followCurrent = Boolean(args.followCurrent)
     const hasExplicitId = typeof args.conversationId === 'string' && args.conversationId.trim().length > 0
+    const hostConversationId = typeof args.hostConversationId === 'string' && args.hostConversationId.trim()
+      ? args.hostConversationId.trim()
+      : null
     const waitingForCurrent = Boolean(args.waitingForCurrent)
     let sessionPromise
-    if (hasExplicitId) {
-      sessionPromise = store.getConversationCost(args.conversationId, { fallbackToLatest: false })
-        .then((s) => ({ ...s, waitingForCurrent: !s.found }))
+    if (followCurrent) {
+      sessionPromise = store.getConversationCost(undefined, {
+        followCurrent: true,
+        hostConversationId,
+        workspaceUris: args.workspaceUris,
+        recentConversationIds: waitResult.conversationIds || [],
+        fallbackToLatest: !hostConversationId,
+      })
+    } else if (hasExplicitId) {
+      sessionPromise = store.getConversationCost(args.conversationId, {
+        fallbackToLatest: false,
+        hostConversationId,
+        workspaceUris: args.workspaceUris,
+      }).then((s) => ({ ...s, waitingForCurrent: Boolean(s.waitingForCurrent || !s.found) }))
     } else if (waitingForCurrent) {
-      const updatedIds = waitResult.conversationIds || []
-      const latestUpdatedId = updatedIds.length > 0 ? updatedIds[updatedIds.length - 1] : null
-      sessionPromise = store.getConversationCost(latestUpdatedId, { fallbackToLatest: false })
-        .then((s) => ({ ...s, waitingForCurrent: !s.found }))
+      sessionPromise = store.getConversationCost(undefined, {
+        followCurrent: true,
+        hostConversationId,
+        workspaceUris: args.workspaceUris,
+        recentConversationIds: waitResult.conversationIds || [],
+        fallbackToLatest: false,
+      })
     } else {
-      sessionPromise = store.getConversationCost(undefined)
+      sessionPromise = store.getConversationCost(undefined, {
+        followCurrent: true,
+        hostConversationId,
+        workspaceUris: args.workspaceUris,
+        recentConversationIds: waitResult.conversationIds || [],
+      })
     }
 
     const [report, session, accountUsage] = await Promise.all([

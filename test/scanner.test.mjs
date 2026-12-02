@@ -244,8 +244,129 @@ test('LiveCoordinator tracks conversationIds updated since sinceVersion', async 
     const res = await waitPromise
     assert.equal(res.changed, true)
     assert.deepEqual(res.conversationIds, ['conv-new-1'])
+
+    const nextVer = live.version
+    const waitHttp = live.waitForUpdate(nextVer, 2000)
+    await fetch(`http://127.0.0.1:${live.port}/notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'conv-hook-2', hookEventName: 'PreInvocation' }),
+    })
+    const httpRes = await waitHttp
+    assert.equal(httpRes.changed, true)
+    assert.deepEqual(httpRes.conversationIds, ['conv-hook-2'])
   } finally {
     await live.close()
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CostStore followCurrent resolves host, hook, subagent-to-root, workspace, and pinned modes', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const root = await mkdtemp(join(tmpdir(), 'agy-cost-current-'))
+  try {
+    const agyHome = join(root, 'agy')
+    const dataDir = join(root, 'data')
+    await mkdir(agyHome, { recursive: true })
+    await mkdir(dataDir, { recursive: true })
+
+    const writeConv = async (id, ts) => {
+      const logDir = join(agyHome, 'brain', id, '.system_generated', 'logs')
+      await mkdir(logDir, { recursive: true })
+      await writeFile(join(logDir, 'transcript.jsonl'), [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hi' }),
+        JSON.stringify({
+          step_index: 1,
+          model: 'gemini-2.5-pro',
+          created_at: ts,
+          input_tokens: 1000,
+          cache_read_tokens: 0,
+          output_tokens: 100,
+        }),
+      ].join('\n'))
+    }
+
+    await writeConv('conv-ws-a', '2026-12-01T10:00:00Z')
+    await writeConv('conv-sub-a', '2026-12-01T10:05:00Z')
+    await writeConv('conv-ws-b', '2026-12-01T11:00:00Z')
+
+    const db = new DatabaseSync(join(agyHome, 'conversation_summaries.db'))
+    try {
+      db.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT,
+          workspace_uris TEXT,
+          parent_conversation_id TEXT,
+          nesting_depth INTEGER,
+          last_modified_time TEXT
+        );
+      `)
+      const ins = db.prepare(`
+        INSERT INTO conversation_summaries
+        (conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth, last_modified_time)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      ins.run('conv-ws-a', 'Workspace A Chat', JSON.stringify(['file:///g:/proj-a']), '', 0, '2026-12-01T10:00:00Z')
+      ins.run('conv-sub-a', 'Subagent A', JSON.stringify(['file:///g:/proj-a']), 'conv-ws-a', 1, '2026-12-01T10:05:00Z')
+      ins.run('conv-ws-b', 'Workspace B Chat', JSON.stringify(['file:///g:/proj-b']), '', 0, '2026-12-01T11:00:00Z')
+    } finally {
+      db.close()
+    }
+
+    const store = new CostStore({ dataDir, antigravityHome: agyHome })
+    await store.init()
+
+    // 1. Default followCurrent picks latest root conversation (conv-ws-b)
+    const latest = await store.getConversationCost(undefined, { followCurrent: true })
+    assert.equal(latest.found, true)
+    assert.equal(latest.conversation.id, 'conv-ws-b')
+    assert.equal(latest.activeConversationId, 'conv-ws-b')
+    assert.equal(latest.activeSource, 'latest')
+
+    // 2. Workspace URI filter narrows Current Conversation to Workspace A
+    const wsScoped = await store.getConversationCost(undefined, {
+      followCurrent: true,
+      workspaceUris: ['G:\\proj-a\\'],
+    })
+    assert.equal(wsScoped.found, true)
+    assert.equal(wsScoped.conversation.id, 'conv-ws-a')
+    assert.equal(wsScoped.activeConversationId, 'conv-ws-a')
+    assert.equal(wsScoped.activeSource, 'workspace')
+
+    // 3. Hook hint pointing at a subagent normalizes up to its root parent conversation
+    await writeFile(join(dataDir, 'active-conversation.json'), JSON.stringify({
+      conversationId: 'conv-sub-a',
+      hookEventName: 'PostInvocation',
+      workspacePaths: ['g:\\proj-a'],
+      updatedAt: Date.parse('2026-12-01T12:00:00Z'),
+    }))
+    const fromSubHook = await store.getConversationCost(undefined, { followCurrent: true })
+    assert.equal(fromSubHook.found, true)
+    assert.equal(fromSubHook.conversation.id, 'conv-ws-a')
+    assert.equal(fromSubHook.activeConversationId, 'conv-ws-a')
+    assert.equal(fromSubHook.activeSource, 'hook')
+
+    // 4. Pinned mode keeps pinned conversation while still reporting activeConversationId
+    const pinned = await store.getConversationCost('conv-ws-b', {
+      followCurrent: false,
+      fallbackToLatest: false,
+    })
+    assert.equal(pinned.found, true)
+    assert.equal(pinned.conversation.id, 'conv-ws-b')
+    assert.equal(pinned.activeConversationId, 'conv-ws-a')
+    assert.equal(pinned.activeConversationTitle, 'Workspace A Chat')
+
+    // 5. Explicit hostConversationId for a brand-new conversation waits instead of falling back
+    const hostWaiting = await store.getConversationCost(undefined, {
+      followCurrent: true,
+      hostConversationId: 'conv-brand-new',
+    })
+    assert.equal(hostWaiting.found, false)
+    assert.equal(hostWaiting.waitingForCurrent, true)
+    assert.equal(hostWaiting.activeConversationId, 'conv-brand-new')
+    assert.equal(hostWaiting.activeSource, 'host')
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

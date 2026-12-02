@@ -6,6 +6,7 @@ import {
 } from '@modelcontextprotocol/ext-apps'
 
 const mcpApp = new McpApp({ name: 'agy-model-cost', version: '0.1.0' }, {})
+const CURRENT_SESSION_VALUE = '__current__'
 
 function isSidecarMode() {
   if (typeof window === 'undefined') return false
@@ -19,11 +20,26 @@ function isSidecarMode() {
 
 function getHostConversationId() {
   if (typeof window === 'undefined') return null
-  const fromBridge = window.sidecar?.conversationId
+  const fromBridge = window.sidecar?.conversationId || window.sidecar?.context?.conversationId
   if (typeof fromBridge === 'string' && fromBridge.trim()) return fromBridge.trim()
   const fromQuery = new URLSearchParams(window.location.search).get('conversationId')
   if (typeof fromQuery === 'string' && fromQuery.trim()) return fromQuery.trim()
   return null
+}
+
+async function getHostWorkspaceUris() {
+  if (typeof window === 'undefined') return []
+  try {
+    if (typeof window.sidecar?.getWorkspaceUris === 'function') {
+      const uris = await Promise.resolve(window.sidecar.getWorkspaceUris())
+      if (Array.isArray(uris)) {
+        return uris.filter((u) => typeof u === 'string' && u.trim())
+      }
+    }
+  } catch {
+    // optional bridge capability
+  }
+  return []
 }
 
 async function sidecarRequest(path, { method = 'GET', query = null, body = null } = {}) {
@@ -32,7 +48,12 @@ async function sidecarRequest(path, { method = 'GET', query = null, body = null 
     const params = new URLSearchParams()
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined || v === null || v === '') continue
-      params.set(k, Array.isArray(v) ? v.join(',') : String(v))
+      if (Array.isArray(v)) {
+        if (v.length === 0) continue
+        params.set(k, k === 'workspaceUris' ? JSON.stringify(v) : v.join(','))
+      } else {
+        params.set(k, String(v))
+      }
     }
     const qs = params.toString()
     if (qs) targetUrl = `${path}?${qs}`
@@ -57,9 +78,11 @@ function fmtUsd(n) {
 
 function fmtTok(n) {
   if (!Number.isFinite(n) || n === 0) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(Math.round(n))
+  const sign = n < 0 ? '-' : ''
+  const abs = Math.abs(n)
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)}M`
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}K`
+  return `${sign}${Math.round(abs)}`
 }
 
 function fmtRate(n) {
@@ -184,7 +207,7 @@ function useMetricDeltas(scopeKey, metrics, durationMs = 550) {
       const prevVal = prev[key]
       if (typeof targetVal === 'number' && Number.isFinite(targetVal)) {
         const diff = targetVal - (typeof prevVal === 'number' ? prevVal : 0)
-        if (diff > 1e-9) changedKeys.push([key, diff])
+        if (Math.abs(diff) > 1e-9) changedKeys.push([key, diff])
         const startVal = typeof startValues[key] === 'number' ? startValues[key] : targetVal
         if (Math.abs(targetVal - startVal) > 1e-9) hasNumericChange = true
       }
@@ -245,9 +268,14 @@ function useMetricDeltas(scopeKey, metrics, durationMs = 550) {
       const next = { ...curr }
       for (const [key, diff] of changedKeys) {
         const existing = next[key]
-        next[key] = {
-          value: (existing?.value || 0) + diff,
-          seq: (existing?.seq || 0) + 1,
+        const nextVal = (existing?.value || 0) + diff
+        if (Math.abs(nextVal) <= 1e-9) {
+          delete next[key]
+        } else {
+          next[key] = {
+            value: nextVal,
+            seq: (existing?.seq || 0) + 1,
+          }
         }
       }
       return next
@@ -269,7 +297,11 @@ function useMetricDeltas(scopeKey, metrics, durationMs = 550) {
     }
   }, [scopeKey, metrics, durationMs])
 
-  return { deltas, display: display || metrics }
+  const isSameScope = prevRef.current.scopeKey === scopeKey
+  return {
+    deltas: isSameScope ? deltas : {},
+    display: isSameScope ? (display || metrics) : metrics,
+  }
 }
 
 function CustomSelect({
@@ -281,6 +313,10 @@ function CustomSelect({
   searchable = false,
   searchPlaceholder = 'Filter…',
   maxWidth,
+  triggerBadge = null,
+  triggerText = null,
+  triggerTitle = null,
+  triggerClassName = '',
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -298,7 +334,10 @@ function CustomSelect({
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return options
-    return options.filter((opt) => String(opt.label).toLowerCase().includes(q))
+    return options.filter((opt) => {
+      const hay = `${opt.label || ''} ${opt.sublabel || ''} ${opt.searchText || ''}`.toLowerCase()
+      return hay.includes(q)
+    })
   }, [options, query])
 
   useEffect(() => {
@@ -400,14 +439,20 @@ function CustomSelect({
       <button
         ref={triggerRef}
         type="button"
-        className="custom-select-trigger"
+        className={`custom-select-trigger ${triggerClassName}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        title={selectedOption ? selectedOption.label : placeholder}
+        title={triggerTitle || (selectedOption ? selectedOption.label : placeholder)}
       >
+        {triggerBadge && (
+          <span className={`select-trigger-badge ${triggerBadge.live ? 'live' : ''}`}>
+            {triggerBadge.live && <span className="live-dot live" aria-hidden="true" />}
+            {triggerBadge.label}
+          </span>
+        )}
         <span className="custom-select-label">
-          {selectedOption ? selectedOption.label : placeholder}
+          {triggerText ?? (selectedOption ? selectedOption.label : placeholder)}
         </span>
         <svg
           className={`custom-select-chevron ${open ? 'open' : ''}`}
@@ -454,37 +499,54 @@ function CustomSelect({
                 const isSelected = opt.value === value
                 const isActive = idx === activeIndex
                 return (
-                  <button
-                    key={opt.value}
-                    ref={(el) => { optionRefs.current[idx] = el }}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    className={`custom-select-option ${isSelected ? 'selected' : ''} ${isActive ? 'active' : ''}`}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => selectOption(opt)}
-                    title={opt.label}
-                  >
-                    <span className="custom-select-option-text">{opt.label}</span>
-                    {isSelected && (
-                      <svg
-                        className="custom-select-check"
-                        width="12"
-                        height="12"
-                        viewBox="0 0 12 12"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M2.5 6.2L4.8 8.5L9.5 3.5"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
+                  <React.Fragment key={opt.value}>
+                    <button
+                      ref={(el) => { optionRefs.current[idx] = el }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`custom-select-option ${isSelected ? 'selected' : ''} ${isActive ? 'active' : ''}`}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => selectOption(opt)}
+                      title={opt.sublabel ? `${opt.label} — ${opt.sublabel}` : opt.label}
+                    >
+                      <span className="custom-select-option-main">
+                        {opt.dot && <span className={`live-dot ${opt.dot}`} aria-hidden="true" />}
+                        <span className="custom-select-option-body">
+                          <span className="custom-select-option-text">{opt.label}</span>
+                          {opt.sublabel && (
+                            <span className="custom-select-option-sub">{opt.sublabel}</span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="custom-select-option-right">
+                        {opt.badge && (
+                          <span className="custom-select-option-badge">{opt.badge}</span>
+                        )}
+                        {isSelected && (
+                          <svg
+                            className="custom-select-check"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M2.5 6.2L4.8 8.5L9.5 3.5"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        )}
+                      </span>
+                    </button>
+                    {opt.dividerAfter && idx < filteredOptions.length - 1 && (
+                      <div className="custom-select-divider" role="separator" />
                     )}
-                  </button>
+                  </React.Fragment>
                 )
               })
             )}
@@ -493,6 +555,63 @@ function CustomSelect({
       )}
     </div>
   )
+}
+
+function fmtAxisValue(val, metric) {
+  if (!Number.isFinite(val) || val === 0) return metric === 'cost' ? '$0' : '0'
+  if (metric === 'cost') {
+    if (val >= 1) {
+      const rounded = Math.round(val * 100) / 100
+      return Number.isInteger(rounded) ? `$${rounded}` : `$${rounded.toFixed(2)}`
+    }
+    if (val >= 0.01) return `$${val.toFixed(2)}`
+    if (val >= 0.001) return `$${val.toFixed(3)}`
+    return `$${val.toFixed(4)}`
+  }
+  const trim = (n) => Number(n.toFixed(1)).toString()
+  if (val >= 1_000_000_000) return `${trim(val / 1_000_000_000)}B`
+  if (val >= 1_000_000) return `${trim(val / 1_000_000)}M`
+  if (val >= 1_000) return `${trim(val / 1_000)}K`
+  return String(Math.round(val))
+}
+
+function computeYAxisScale(rawMax, metric) {
+  if (!Number.isFinite(rawMax) || rawMax <= 0) {
+    return {
+      max: 1,
+      ticks: [
+        { value: 1, pct: 100, label: fmtAxisValue(1, metric) },
+        { value: 0, pct: 0, label: fmtAxisValue(0, metric) },
+      ],
+    }
+  }
+  const maxIntervals = 4
+  const roughStep = rawMax / maxIntervals
+  const mag = Math.pow(10, Math.floor(Math.log10(roughStep)))
+  const candidates = [1, 2, 2.5, 5, 10]
+  let step = 10 * mag
+  for (const c of candidates) {
+    const candidateStep = c * mag
+    if (Math.ceil(rawMax / candidateStep) <= maxIntervals) {
+      step = candidateStep
+      break
+    }
+  }
+  if (metric === 'tokens' && step < 1) {
+    step = 1
+  }
+  const count = Math.max(1, Math.ceil(rawMax / step))
+  const max = step * count
+  const ticks = []
+  for (let i = count; i >= 0; i--) {
+    const value = Number((step * i).toPrecision(12))
+    ticks.push({
+      value,
+      pct: (i / count) * 100,
+      label: fmtAxisValue(value, metric),
+    })
+  }
+  return { max, ticks }
 }
 
 function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
@@ -522,8 +641,8 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
     })
   }, [series])
 
-  const maxBarValue = useMemo(() => {
-    if (!series?.length) return 1
+  const yScale = useMemo(() => {
+    if (!series?.length) return computeYAxisScale(0, chartMetric)
     let max = 0
     for (const item of series) {
       const val = chartMetric === 'cost'
@@ -531,7 +650,7 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
         : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
       if (val > max) max = val
     }
-    return max || 1
+    return computeYAxisScale(max, chartMetric)
   }, [series, chartMetric])
 
   const renderTooltip = () => {
@@ -600,53 +719,77 @@ function UsageChart({ series, seriesMode, chartMetric, onMetricChange }) {
         <div className="empty">No usage in selected range.</div>
       ) : (
         <>
-          <div
-            ref={chartRef}
-            className="chart-wrap"
-            onPointerMove={trackPointer}
-            onPointerLeave={() => setHover(null)}
-          >
-            {series.map((item, idx) => {
-              const total = chartMetric === 'cost'
-                ? (item.cost || 0)
-                : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
-              const heightPct = total > 0 ? Math.max(4, (total / maxBarValue) * 100) : 0
-              const offPeak = item.offpeakCost || 0
-              const peak = item.peakCost || 0
-              const flat = Math.max(0, (item.cost || 0) - offPeak - peak)
-              const segs = chartMetric === 'cost'
-                ? [
-                    { v: flat, color: '#3b82f6' },
-                    { v: offPeak, color: '#22c55e' },
-                    { v: peak, color: '#eab308' },
-                  ]
-                : [
-                    { v: item.cacheReadTokens || 0, color: '#93c5fd' },
-                    { v: item.cacheWriteTokens || 0, color: '#60a5fa' },
-                    { v: item.inputTokens || 0, color: '#3b82f6' },
-                    { v: item.outputTokens || 0, color: '#1d4ed8' },
-                  ]
-              return (
-                <div
-                  key={item.date ?? item.hour ?? idx}
-                  className={`bar-col ${hoveredIdx === idx ? 'active' : ''}`}
+          <div className="chart-body">
+            <div className="chart-y-axis" aria-hidden="true">
+              {yScale.ticks.map((tick) => (
+                <span
+                  key={tick.value}
+                  className="chart-y-tick"
+                  style={{ bottom: `${tick.pct}%` }}
                 >
-                  <div className="bar-stack" style={{ height: `${heightPct}%` }}>
-                    {segs.map((s, si) => s.v > 0 ? (
-                      <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color, minHeight: '2px' }} />
-                    ) : null)}
-                  </div>
+                  {tick.label}
+                </span>
+              ))}
+            </div>
+            <div className="chart-plot-col">
+              <div
+                ref={chartRef}
+                className="chart-wrap"
+                onPointerMove={trackPointer}
+                onPointerLeave={() => setHover(null)}
+              >
+                <div className="chart-grid" aria-hidden="true">
+                  {yScale.ticks.map((tick) => tick.pct > 0 ? (
+                    <div
+                      key={tick.value}
+                      className="chart-grid-line"
+                      style={{ bottom: `${tick.pct}%` }}
+                    />
+                  ) : null)}
                 </div>
-              )
-            })}
-            {renderTooltip()}
-          </div>
-          <div className="chart-axis">
-            <span>{seriesMode === 'hourly' ? '00:00' : series[0]?.date}</span>
-            {seriesMode === 'hourly' && <span>06:00</span>}
-            {seriesMode === 'hourly' && <span>12:00</span>}
-            {seriesMode === 'hourly' && <span>18:00</span>}
-            <span>{seriesMode === 'hourly' ? '23:00' : series[series.length - 1]?.date}</span>
+                {series.map((item, idx) => {
+                  const total = chartMetric === 'cost'
+                    ? (item.cost || 0)
+                    : (item.inputTokens || 0) + (item.cacheReadTokens || 0) + (item.cacheWriteTokens || 0) + (item.outputTokens || 0)
+                  const heightPct = total > 0 ? Math.min(100, (total / yScale.max) * 100) : 0
+                  const offPeak = item.offpeakCost || 0
+                  const peak = item.peakCost || 0
+                  const flat = Math.max(0, (item.cost || 0) - offPeak - peak)
+                  const segs = chartMetric === 'cost'
+                    ? [
+                        { v: flat, color: '#3b82f6' },
+                        { v: offPeak, color: '#22c55e' },
+                        { v: peak, color: '#eab308' },
+                      ]
+                    : [
+                        { v: item.cacheReadTokens || 0, color: '#93c5fd' },
+                        { v: item.cacheWriteTokens || 0, color: '#60a5fa' },
+                        { v: item.inputTokens || 0, color: '#3b82f6' },
+                        { v: item.outputTokens || 0, color: '#1d4ed8' },
+                      ]
+                  return (
+                    <div
+                      key={item.date ?? item.hour ?? idx}
+                      className={`bar-col ${hoveredIdx === idx ? 'active' : ''}`}
+                    >
+                      <div className="bar-stack" style={{ height: `${heightPct}%` }}>
+                        {segs.map((s, si) => s.v > 0 ? (
+                          <div key={si} style={{ height: `${(s.v / (total || 1)) * 100}%`, background: s.color, minHeight: '2px' }} />
+                        ) : null)}
+                      </div>
+                    </div>
+                  )
+                })}
+                {renderTooltip()}
+              </div>
+              <div className="chart-axis">
+                <span>{seriesMode === 'hourly' ? '00:00' : series[0]?.date}</span>
+                {seriesMode === 'hourly' && <span>06:00</span>}
+                {seriesMode === 'hourly' && <span>12:00</span>}
+                {seriesMode === 'hourly' && <span>18:00</span>}
+                <span>{seriesMode === 'hourly' ? '23:00' : series[series.length - 1]?.date}</span>
+              </div>
+            </div>
           </div>
           <div className="chart-legend">
             {chartMetric === 'cost' ? (
@@ -679,9 +822,8 @@ export default function App() {
   const [report, setReport] = useState(null)
   const [session, setSession] = useState(null)
   const [sessionTarget, setSessionTarget] = useState({
+    mode: 'current',
     conversationId: null,
-    waitingForCurrent: false,
-    manual: false,
   })
   const [accountUsage, setAccountUsage] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
@@ -697,6 +839,7 @@ export default function App() {
   const hasToolResultRef = useRef(false)
   const selectionSeqRef = useRef(0)
   const hostConvRef = useRef(getHostConversationId())
+  const workspaceUrisRef = useRef([])
   const sessionTargetRef = useRef(sessionTarget)
   sessionTargetRef.current = sessionTarget
 
@@ -742,29 +885,37 @@ export default function App() {
     }
   }, [callServer, range, groupBy, excludedProviders])
 
-  const applyHostSession = useCallback((nextSession) => {
+  const applyHostSession = useCallback((nextSession, { hostId = null } = {}) => {
     if (!nextSession) return
     selectionSeqRef.current += 1
-    setSession(nextSession)
-    if (nextSession.found) {
-      setSessionTarget({
-        conversationId: nextSession.conversation?.id || null,
-        waitingForCurrent: false,
-        manual: false,
-      })
-    } else {
-      setSessionTarget({
-        conversationId: nextSession.requestedId || null,
-        waitingForCurrent: Boolean(nextSession.waitingForCurrent ?? true),
-        manual: false,
-      })
+    if (hostId) {
+      hostConvRef.current = hostId
+    } else if (nextSession.activeSource === 'host' && nextSession.activeConversationId) {
+      hostConvRef.current = nextSession.activeConversationId
     }
+    setSession(nextSession)
+    setSessionTarget({
+      mode: 'current',
+      conversationId: null,
+    })
   }, [])
 
-  const loadSession = useCallback(async (conversationId, { allowFallback = true, seq = selectionSeqRef.current } = {}) => {
+  const loadSession = useCallback(async (target = sessionTargetRef.current, { seq = selectionSeqRef.current } = {}) => {
     try {
-      const args = { allowFallback }
-      if (conversationId) args.conversationId = conversationId
+      const followCurrent = target.mode === 'current'
+      const args = {
+        followCurrent,
+        allowFallback: followCurrent && !hostConvRef.current,
+      }
+      if (!followCurrent && target.conversationId) {
+        args.conversationId = target.conversationId
+      }
+      if (hostConvRef.current) {
+        args.hostConversationId = hostConvRef.current
+      }
+      if (workspaceUrisRef.current.length > 0) {
+        args.workspaceUris = workspaceUrisRef.current
+      }
       const data = await callServer('app_get_session', args)
       if (selectionSeqRef.current !== seq) return
       if (data.session) setSession(data.session)
@@ -774,23 +925,22 @@ export default function App() {
   }, [callServer])
 
   const reloadCurrentSession = useCallback(() => {
-    const target = sessionTargetRef.current
-    return loadSession(target.conversationId || undefined, {
-      allowFallback: !target.conversationId && !target.waitingForCurrent && !target.manual,
-      seq: selectionSeqRef.current,
-    })
+    return loadSession(sessionTargetRef.current, { seq: selectionSeqRef.current })
   }, [loadSession])
 
-  const handleSelectSession = useCallback((conversationId) => {
-    if (!conversationId) return
+  const handleSelectSession = useCallback((value) => {
+    if (!value) return
     selectionSeqRef.current += 1
     const seq = selectionSeqRef.current
-    setSessionTarget({
-      conversationId,
-      waitingForCurrent: false,
-      manual: true,
-    })
-    loadSession(conversationId, { allowFallback: false, seq })
+    if (value === CURRENT_SESSION_VALUE) {
+      const nextTarget = { mode: 'current', conversationId: null }
+      setSessionTarget(nextTarget)
+      loadSession(nextTarget, { seq })
+      return
+    }
+    const nextTarget = { mode: 'pinned', conversationId: value }
+    setSessionTarget(nextTarget)
+    loadSession(nextTarget, { seq })
   }, [loadSession])
 
   const loadAccountUsage = useCallback(async () => {
@@ -807,39 +957,44 @@ export default function App() {
       let cancelled = false
       const initialConv = getHostConversationId()
       hostConvRef.current = initialConv
-      sidecarRequest('/api/init', {
-        query: {
-          conversationId: initialConv || '',
-          range: 'all',
-          groupBy: 'model',
-        },
-      }).then((data) => {
+
+      ;(async () => {
+        const wsUris = await getHostWorkspaceUris()
         if (cancelled) return
-        connectedRef.current = true
-        setConnected(true)
-        if (typeof data.version === 'number') versionRef.current = data.version
-        if (data.report) setReport(data.report)
-        if (data.session) applyHostSession(data.session)
-        if (data.accountUsage) setAccountUsage(data.accountUsage)
-        setLoading(false)
-      }).catch((err) => {
-        if (cancelled) return
-        setError(err?.message || 'Failed to connect to sidecar')
-        setLoading(false)
-      })
+        workspaceUrisRef.current = wsUris
+        try {
+          const data = await sidecarRequest('/api/init', {
+            query: {
+              hostConversationId: initialConv || '',
+              workspaceUris: wsUris,
+              range: 'all',
+              groupBy: 'model',
+            },
+          })
+          if (cancelled) return
+          connectedRef.current = true
+          setConnected(true)
+          if (typeof data.version === 'number') versionRef.current = data.version
+          if (data.report) setReport(data.report)
+          if (data.session) applyHostSession(data.session, { hostId: data.hostConversationId || initialConv })
+          if (data.accountUsage) setAccountUsage(data.accountUsage)
+          setLoading(false)
+        } catch (err) {
+          if (cancelled) return
+          setError(err?.message || 'Failed to connect to sidecar')
+          setLoading(false)
+        }
+      })()
 
       const syncHostConversation = () => {
         const nextConv = getHostConversationId()
-        if (nextConv === hostConvRef.current) return
+        if (!nextConv || nextConv === hostConvRef.current) return
         hostConvRef.current = nextConv
         selectionSeqRef.current += 1
         const seq = selectionSeqRef.current
-        setSessionTarget({
-          conversationId: nextConv,
-          waitingForCurrent: true,
-          manual: false,
-        })
-        loadSession(nextConv || undefined, { allowFallback: false, seq })
+        const nextTarget = { mode: 'current', conversationId: null }
+        setSessionTarget(nextTarget)
+        loadSession(nextTarget, { seq })
       }
       const timer = setInterval(syncHostConversation, 1000)
       window.addEventListener('focus', syncHostConversation)
@@ -885,7 +1040,7 @@ export default function App() {
       loadAccountUsage()
       const [reportRes, sessionRes] = await Promise.all([
         callServer('app_get_report', { range: 'all', groupBy: 'model', excludedProviders: [] }).catch(() => ({})),
-        callServer('app_get_session', {}).catch(() => ({})),
+        callServer('app_get_session', { followCurrent: true }).catch(() => ({})),
       ])
       if (reportRes.report) setReport(reportRes.report)
       if (sessionRes.session && !hasToolResultRef.current) applyHostSession(sessionRes.session)
@@ -908,10 +1063,13 @@ export default function App() {
         while (!cancelled && connectedRef.current && document.visibilityState === 'visible') {
           const seq = selectionSeqRef.current
           const target = sessionTargetRef.current
+          const followCurrent = target.mode === 'current'
           const data = await callServer('app_wait_update', {
             sinceVersion: versionRef.current,
-            conversationId: target.conversationId || undefined,
-            waitingForCurrent: target.waitingForCurrent && !target.manual,
+            followCurrent,
+            conversationId: !followCurrent ? (target.conversationId || undefined) : undefined,
+            hostConversationId: hostConvRef.current || undefined,
+            workspaceUris: workspaceUrisRef.current.length > 0 ? workspaceUrisRef.current : undefined,
             range,
             groupBy,
             excludedProviders,
@@ -922,19 +1080,12 @@ export default function App() {
             if (data.report) setReport(data.report)
             if (data.accountUsage) setAccountUsage(data.accountUsage)
             if (data.session && selectionSeqRef.current === seq) {
-              if (target.manual) {
+              if (!followCurrent) {
                 if (data.session.found && data.session.conversation?.id === target.conversationId) {
                   setSession(data.session)
                 }
               } else {
                 setSession(data.session)
-                if (data.session.found && data.session.conversation?.id) {
-                  setSessionTarget({
-                    conversationId: data.session.conversation.id,
-                    waitingForCurrent: false,
-                    manual: false,
-                  })
-                }
               }
             }
           }
@@ -960,9 +1111,8 @@ export default function App() {
     autoRefresh,
     connected,
     callServer,
+    sessionTarget.mode,
     sessionTarget.conversationId,
-    sessionTarget.waitingForCurrent,
-    sessionTarget.manual,
     range,
     groupBy,
     excludedProviders,
@@ -1049,7 +1199,17 @@ export default function App() {
     }
   }, [session])
 
-  const { deltas: globalDeltas, display: globalDisplay } = useMetricDeltas(`global:${range}:${excludedProviders.join(',')}`, globalMetrics)
+  const globalScopeKey = useMemo(() => {
+    if (!report) return 'global:none'
+    const excluded = (report.providers || [])
+      .filter((p) => p.excluded)
+      .map((p) => p.provider)
+      .sort()
+      .join(',')
+    return `global:${report.range || ''}:${excluded}`
+  }, [report])
+
+  const { deltas: globalDeltas, display: globalDisplay } = useMetricDeltas(globalScopeKey, globalMetrics)
   const { deltas: sessionDeltas, display: sessionDisplay } = useMetricDeltas(`session:${session?.conversation?.id || ''}`, sessionMetrics)
 
   return (
@@ -1346,32 +1506,75 @@ export default function App() {
         </>
       )}
 
-      {tab === 'session' && (
-        <div className="card">
-          <div className="section-header">
-            <h2 className="section-title">Conversation Detail</h2>
-            {(session?.conversations?.length > 0 || !session?.found) && (
-              <CustomSelect
-                value={session?.found ? session.conversation.id : ''}
-                align="right"
-                searchable
-                searchPlaceholder="Filter conversations…"
-                maxWidth={280}
-                options={[
-                  ...(!session?.found
-                    ? [{ value: '', label: 'New conversation (waiting…)' }]
-                    : []),
-                  ...(session?.conversations || []).map((c) => ({
-                    value: c.id,
-                    label: c.title,
-                  })),
-                ]}
-                onChange={(val) => {
-                  if (val) handleSelectSession(val)
-                }}
-              />
-            )}
-          </div>
+      {tab === 'session' && (() => {
+        const isCurrentMode = sessionTarget.mode === 'current'
+        const activeConvId = session?.activeConversationId || (isCurrentMode && session?.found ? session.conversation?.id : null)
+        const activeConvTitle =
+          session?.activeConversationTitle ||
+          session?.conversations?.find((c) => c.id === activeConvId)?.title ||
+          (isCurrentMode && session?.found ? session.conversation?.title : null)
+        const currentHintPrefix = session?.activeSource === 'host'
+          ? 'This pane'
+          : session?.activeSource === 'workspace'
+            ? 'Workspace'
+            : 'Auto-follow'
+        const sessionOptions = [
+          {
+            value: CURRENT_SESSION_VALUE,
+            label: 'Current Conversation',
+            sublabel: activeConvTitle
+              ? `${currentHintPrefix} · ${activeConvTitle}`
+              : 'Waiting for active turn…',
+            dot: 'live',
+            dividerAfter: (session?.conversations?.length || 0) > 0,
+            searchText: `current active follow latest ${activeConvTitle || ''}`,
+          },
+          ...(session?.conversations || []).map((c) => ({
+            value: c.id,
+            label: c.title,
+            badge: c.id === activeConvId ? 'Current' : null,
+          })),
+        ]
+
+        return (
+          <div className="card">
+            <div className="section-header">
+              <h2 className="section-title">Conversation Detail</h2>
+              <div className="session-picker-group">
+                {!isCurrentMode && (
+                  <button
+                    type="button"
+                    className="btn-current-return"
+                    onClick={() => handleSelectSession(CURRENT_SESSION_VALUE)}
+                    title={activeConvTitle ? `Return to Current Conversation (${activeConvTitle})` : 'Return to Current Conversation'}
+                  >
+                    <span className="live-dot live" aria-hidden="true" />
+                    Current
+                  </button>
+                )}
+                <CustomSelect
+                  value={isCurrentMode ? CURRENT_SESSION_VALUE : (sessionTarget.conversationId || '')}
+                  align="right"
+                  searchable
+                  searchPlaceholder="Filter conversations…"
+                  maxWidth={300}
+                  triggerClassName={isCurrentMode ? 'is-current-mode' : ''}
+                  triggerBadge={isCurrentMode ? { label: 'Current', live: true } : null}
+                  triggerText={
+                    isCurrentMode
+                      ? (session?.found ? session.conversation.title : (activeConvTitle || 'Waiting for turn…'))
+                      : (session?.found ? session.conversation.title : 'Select conversation…')
+                  }
+                  triggerTitle={
+                    isCurrentMode
+                      ? `Current Conversation (${currentHintPrefix})${session?.found ? `: ${session.conversation.title}` : ''}`
+                      : (session?.found ? session.conversation.title : 'Select conversation')
+                  }
+                  options={sessionOptions}
+                  onChange={handleSelectSession}
+                />
+              </div>
+            </div>
 
           {!session?.found ? (
             <div className="empty">
@@ -1436,7 +1639,12 @@ export default function App() {
                         : '-'}
                     </div>
                     {sessionDeltas.context && (
-                      <span key={`sx-${sessionDeltas.context.seq}`} className="delta-pop">+{fmtTok(sessionDeltas.context.value)}</span>
+                      <span
+                        key={`sx-${sessionDeltas.context.seq}`}
+                        className={`delta-pop${sessionDeltas.context.value < 0 ? ' delta-neg' : ''}`}
+                      >
+                        {sessionDeltas.context.value >= 0 ? '+' : '-'}{fmtTok(Math.abs(sessionDeltas.context.value))}
+                      </span>
                     )}
                   </div>
                   <div className="kpi-sub">
@@ -1445,6 +1653,7 @@ export default function App() {
                           ? `${fmtTok(sessionDisplay?.context ?? session.context.currentTokens)} / ${fmtTok(session.context.maxTokens)}`
                           : `${fmtTok(sessionDisplay?.context ?? session.context.currentTokens)} (max unknown)`)
                       : 'No turns yet'}
+                    {session.context?.compacted ? ' · Compacted' : ''}
                   </div>
                   {session.context?.pct !== null && session.context?.pct !== undefined && (
                     <div className="ctx-track">
@@ -1506,7 +1715,8 @@ export default function App() {
             </>
           )}
         </div>
-      )}
+        )
+      })()}
 
       {tab === 'mappings' && report && (
         <div className="card">

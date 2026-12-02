@@ -206,6 +206,10 @@ body {
   animation: deltaFloat 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.delta-pop.delta-neg {
+  color: #3b82f6;
+}
+
 @keyframes deltaFloat {
   0% {
     opacity: 0;
@@ -249,20 +253,65 @@ body {
   text-overflow: ellipsis;
 }
 
+.chart-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.chart-y-axis {
+  position: relative;
+  height: 150px;
+  min-width: 40px;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--color-text-secondary, #71717a);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.chart-y-tick {
+  position: absolute;
+  right: 0;
+  transform: translateY(50%);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.chart-plot-col {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .chart-wrap {
   position: relative;
   height: 150px;
   display: flex;
   align-items: flex-end;
-  padding-top: 12px;
   border-bottom: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.2));
 }
 
+.chart-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.chart-grid-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.16));
+}
+
 .bar-col {
+  position: relative;
+  z-index: 1;
   flex: 1 1 0;
   min-width: 0;
   height: 100%;
-  padding-top: 6px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -630,13 +679,87 @@ input[type="text"]:focus {
   background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));
 }
 
+.custom-select-trigger.is-current-mode {
+  border-color: rgba(34, 197, 94, 0.34);
+}
+
+.custom-select-trigger.is-current-mode:hover {
+  border-color: rgba(34, 197, 94, 0.52);
+}
+
 .custom-select-trigger[aria-expanded="true"],
 .custom-select-trigger:focus-visible {
   outline: none;
   border-color: #2563eb;
 }
 
+.select-trigger-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--color-text-secondary, #71717a);
+}
+
+.select-trigger-badge.live {
+  background: rgba(34, 197, 94, 0.15);
+  color: light-dark(#15803d, #4ade80);
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.live-dot.live {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
+}
+
+.session-picker-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.btn-current-return {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.1);
+  color: light-dark(#15803d, #4ade80);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.btn-current-return:hover {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.55);
+}
+
 .custom-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -728,10 +851,56 @@ input[type="text"]:focus {
   cursor: pointer;
 }
 
+.custom-select-option-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.custom-select-option-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .custom-select-option-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.custom-select-option-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--color-text-secondary, #71717a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.custom-select-option-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.custom-select-option-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(34, 197, 94, 0.15);
+  color: light-dark(#15803d, #4ade80);
+}
+
+.custom-select-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--color-border-primary, rgba(128, 128, 128, 0.2));
 }
 
 .custom-select-option:hover,
